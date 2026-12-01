@@ -264,6 +264,7 @@ public final class Companion {
         }
         if (threat != null && path(threat).equals("creeper") && body.distanceTo(threat) < 8) {
             brain.onEvent(Event.world(Event.Type.CREEPER_NEAR, "creeper"));
+            if (!body.gesturing()) body.play(Gesture.SCARED);
         }
 
         wantedItem = null;
@@ -309,7 +310,10 @@ public final class Companion {
         boolean rain = level.isRaining();
         boolean thunder = level.isThundering();
         if (weatherKnown && now.equals("overworld")) {
-            if (thunder && !wasThundering) brain.onEvent(Event.world(Event.Type.THUNDER, ""));
+            if (thunder && !wasThundering) {
+                brain.onEvent(Event.world(Event.Type.THUNDER, ""));
+                body.play(Gesture.SCARED);
+            }
             else if (rain && !wasRaining) brain.onEvent(Event.world(Event.Type.RAIN_START, ""));
             else if (dark != wasDark && !thunder && !wasThundering) {
                 brain.onEvent(Event.world(dark ? Event.Type.NIGHTFALL : Event.Type.SUNRISE, ""));
@@ -342,6 +346,7 @@ public final class Companion {
         ServerLevel level = (ServerLevel) body.level();
         if (brain.downed()) {
             movement.stop();
+            body.setSitting(false);
             body.setPose(Pose.DYING);
             return;
         }
@@ -352,8 +357,15 @@ public final class Companion {
         boolean sneakAlong = target != null && target.isShiftKeyDown() && body.distanceTo(target) < 8
                 && (goal == Goal.FOLLOW || goal == Goal.WATCH || goal == Goal.APPROACH);
         boolean wiggle = ticks < wiggleUntil && (ticks / 4) % 2 == 0;
-        boolean crouch = goal == Goal.REST || sneakAlong || wiggle;
+        boolean crouch = sneakAlong || wiggle;
         body.setPose(crouch ? Pose.CROUCHING : Pose.STANDING);
+        body.setSitting(goal == Goal.REST && body.onGround() && !body.isInWater() && !crouch);
+        // Стоя без дела, иногда чешет голову, потягивается или разглядывает руку.
+        if ((goal == Goal.IDLE || goal == Goal.WATCH || goal == Goal.STAY || goal == Goal.EXPLORE)
+                && movement.arrived() && !body.gesturing() && body.getRandom().nextInt(300) == 0) {
+            Gesture[] habits = {Gesture.SCRATCH, Gesture.STRETCH, Gesture.LOOK_HAND, Gesture.SHRUG};
+            body.play(habits[body.getRandom().nextInt(habits.length)]);
+        }
 
         switch (goal) {
             case FOLLOW, APPROACH -> {
@@ -400,6 +412,7 @@ public final class Companion {
                     body.swingForAttack(InteractionHand.MAIN_HAND);
                     level.destroyBlock(flower, true, body);
                     brain.onEvent(Event.world(Event.Type.PICKED_FLOWER, ""));
+                    body.play(Gesture.LOOK_HAND);
                     flower = null;
                     nextFlowerAllowed = ticks + 20 * 300;
                 } else {
@@ -553,6 +566,9 @@ public final class Companion {
             if (player.isShiftKeyDown()) {
                 if (brain.cycleMode(player.getUUID(), name(player))) {
                     event(Event.Type.MODE_CHANGED, player, brain.mode().name());
+                    body.play(Gesture.NOD);
+                } else {
+                    body.play(Gesture.SHAKE);
                 }
             } else {
                 event(Event.Type.PET, player, "");
@@ -621,6 +637,7 @@ public final class Companion {
         } else if (entity instanceof Enemy) {
             if (source.getEntity() == body) {
                 brain.onEvent(Event.world(Event.Type.I_KILLED_MOB, path(entity)));
+                body.play(Gesture.CHEER);
             } else if (source.getEntity() instanceof ServerPlayer player && near(player, 24)) {
                 boolean saved = entity.distanceTo(body) < 7
                         && (decision.goal() == Goal.FLEE || decision.goal() == Goal.FIGHT || brain.downed());
@@ -654,6 +671,17 @@ public final class Companion {
 
     private void event(Event.Type type, ServerPlayer player, String detail) {
         brain.onEvent(new Event(type, player.getUUID(), name(player), detail));
+        if (body == null || brain.downed()) return;
+        double liking = brain.relation(player.getUUID(), name(player)).affinity;
+        Gesture gesture = switch (type) {
+            case JOIN -> liking < -15 ? Gesture.SHAKE : Gesture.WAVE;
+            case PET -> liking < -15 ? Gesture.SHAKE : Gesture.NOD;
+            case GIFT, GIFT_FOOD, GIFT_WEAPON, DEFENDED_ME -> Gesture.CHEER;
+            case HIT_ME, WOKEN -> Gesture.ANGRY;
+            case PLAYER_DIED -> liking < -15 ? Gesture.CHEER : Gesture.FACEPALM;
+            default -> null;
+        };
+        if (gesture != null) body.play(gesture);
     }
 
     private void speak() {
