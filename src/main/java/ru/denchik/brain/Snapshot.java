@@ -21,8 +21,9 @@ public final class Snapshot {
     public int x;
     public int z;
     public final List<Seen> players = new ArrayList<>();
-    public double threatDistance = -1;
-    public String threatName = "";
+    public boolean thundering;
+    /** Враждебные мобы поблизости. */
+    public final List<ThreatDetector.Threat> threats = new ArrayList<>();
     public double itemDistance = -1;
     public double flowerDistance = -1;
     /** Что интересного рядом (животное, житель) и как далеко. */
@@ -37,11 +38,6 @@ public final class Snapshot {
         public String holding = "";
         public boolean moving;
         public boolean needsFood;
-        /** Расстояние от Дэнчика до моба, напавшего на игрока. */
-        public double attackerDistance = -1;
-        /** Враждебный моб подбирается к игроку со спины. */
-        public boolean threatBehind;
-
         public Seen(UUID id, String name, double distance) {
             this.id = id;
             this.name = name;

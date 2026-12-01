@@ -17,6 +17,8 @@ public enum Action {
 
     REST(State.RESTING, 200, 400),
 
+    GUARD(State.ALERT, 0, 0),
+
     DEFEND(State.HELPING, 0, 0),
     WARN(State.HELPING, 40, 40),
     SHARE_FOOD(State.HELPING, 100, 160),

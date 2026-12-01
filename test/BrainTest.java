@@ -22,9 +22,25 @@ public class BrainTest {
     static Snapshot threat(long t, double dist, boolean armed, double threat, String name) {
         Snapshot s = snap(t, A, dist);
         s.armed = armed;
-        s.threatDistance = threat;
-        s.threatName = name;
+        s.threats.add(new ThreatDetector.Threat(1, name, threat));
         return s;
+    }
+
+    static ThreatDetector.Threat mob(int id, String kind, double d, UUID hunts, UUID behind) {
+        ThreatDetector.Threat t = new ThreatDetector.Threat(id, kind, d);
+        t.hunts = hunts;
+        t.behind = behind;
+        return t;
+    }
+
+    static ThreatDetector.Report assess(boolean armed, double health, ThreatDetector.Threat... mobs) {
+        Brain b = brain(1);
+        Snapshot s = snap(0, A, 5);
+        s.armed = armed;
+        s.health = health;
+        s.threats.addAll(List.of(mobs));
+        b.think(s);
+        return b.threat();
     }
 
     static Brain brain(int seed) {
@@ -44,15 +60,60 @@ public class BrainTest {
         check(br.think(threat(10, 20, false, 3, "creeper")).action() == Action.FLEE, "critical preempts follow");
         check(br.state() == State.SURVIVAL, "survival state");
 
+        // Threat Detector
+        check(assess(true, 1).level() == ThreatDetector.Level.CALM, "no mobs calm");
+        ThreatDetector.Report far = assess(true, 1, mob(1, "zombie", 13, null, null));
+        check(far.level() == ThreatDetector.Level.ALERT && far.advice() == ThreatDetector.Advice.WATCH, "alert " + far);
+        check(assess(true, 1, mob(1, "zombie", 4, null, null)).advice() == ThreatDetector.Advice.ENGAGE, "engage");
+        check(assess(false, 1, mob(1, "zombie", 4, null, null)).advice() == ThreatDetector.Advice.RETREAT, "unarmed");
+        check(assess(true, 0.2, mob(1, "zombie", 5, null, null)).level() == ThreatDetector.Level.CRITICAL, "low hp");
+        check(assess(true, 1, mob(1, "warden", 8, null, null)).advice() == ThreatDetector.Advice.RETREAT, "warden");
+        check(assess(true, 1, mob(1, "zombie", 12, A, null)).advice() == ThreatDetector.Advice.PROTECT, "protect");
+        check(assess(true, 0.6, mob(1, "vindicator", 3, null, null), mob(2, "vindicator", 3, null, null),
+                mob(3, "vindicator", 4, null, null)).advice() == ThreatDetector.Advice.RETREAT, "outnumbered");
+        ThreatDetector.Report one = assess(true, 1, mob(1, "zombie", 8, null, null));
+        ThreatDetector.Report three = assess(true, 1, mob(1, "zombie", 8, null, null),
+                mob(2, "zombie", 8, null, null), mob(3, "zombie", 8, null, null));
+        check(three.score() > one.score(), "more mobs more danger");
+
+        br = brain(1);
+        br.think(threat(0, 5, true, 4, "zombie"));
+        br.think(snap(10, A, 5));
+        check(br.threat().level() != ThreatDetector.Level.CALM, "danger lingers");
+        br.think(snap(100, A, 5));
+        check(br.threat().level() == ThreatDetector.Level.CALM, "calms down");
+        br.onEvent(Event.world(Event.Type.ME_HURT, "arrow"));
+        check(br.needsRethink(), "damage interrupts");
+        check(br.think(snap(110, A, 5)).action() == Action.GUARD, "guards after unseen damage");
+        check(A.equals(br.think(snap(112, A, 5)).player()), "guard stays by the player");
+        check(br.state() == State.ALERT, "alert state");
+
+        // Реакция на событие в тот же миг
+        br = brain(1);
+        br.think(snap(0, A, 3));
+        Snapshot sudden = threat(2, 3, true, 3, "zombie");
+        check(br.think(sudden).action() == Action.FIGHT, "reacts instantly");
+
+        // Радар не проверяет далёкие объекты каждый раз
+        Radar<double[]> radar = new Radar<>();
+        for (int i = 0; i < 1000; i++) radar.add(new double[]{i < 5 ? 10 : 500});
+        for (long t = 0; t < 1000; t += 10) {
+            check(radar.nearby(t, 24, x -> false, x -> x[0]).size() == 5, "radar finds near");
+        }
+        check(radar.checks() < 15000, "radar skips far: " + radar.checks());
+        radar.nearby(5000, 24, x -> true, x -> x[0]);
+        check(radar.size() == 0, "radar forgets removed");
+
         // Помощь
         br = brain(2);
         Snapshot s = snap(0, A, 6);
         s.armed = true;
-        s.players.get(0).attackerDistance = 8;
+        s.threats.add(mob(2, "zombie", 11, A, null));
         check(br.think(s).action() == Action.DEFEND && br.state() == State.HELPING, "defends player");
         br = brain(2);
         s = snap(0, A, 6);
-        s.players.get(0).threatBehind = true;
+        s.threats.add(mob(3, "zombie", 13, null, A));
+        s.armed = false;
         check(br.think(s).action() == Action.WARN, "warns");
         br.onEvent(new Event(Event.Type.WARNED, A, "Vasya", ""));
         s.time = 10;
@@ -204,10 +265,13 @@ public class BrainTest {
             s.x = r.nextInt(500);
             s.players.get(0).moving = (t / 600) % 2 == 0;
             s.players.get(0).needsFood = r.nextInt(30) == 0;
-            s.players.get(0).attackerDistance = r.nextInt(40) == 0 ? 6 : -1;
-            s.players.get(0).threatBehind = r.nextInt(40) == 0;
-            s.threatDistance = r.nextInt(20) == 0 ? r.nextInt(16) : -1;
-            s.threatName = "zombie";
+            if (r.nextInt(15) == 0) {
+                String[] kinds = {"zombie", "skeleton", "creeper", "warden", "slime"};
+                for (int i = r.nextInt(3); i >= 0; i--) {
+                    s.threats.add(mob(r.nextInt(6), kinds[r.nextInt(kinds.length)], r.nextInt(26),
+                            r.nextBoolean() ? A : null, r.nextInt(5) == 0 ? A : null));
+                }
+            }
             s.itemDistance = r.nextInt(10) == 0 ? 3 : -1;
             s.flowerDistance = r.nextInt(10) == 0 ? 3 : -1;
             s.interestDistance = r.nextInt(5) == 0 ? 5 : -1;

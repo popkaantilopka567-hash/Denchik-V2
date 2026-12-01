@@ -52,15 +52,15 @@ import ru.denchik.brain.Lines;
 import ru.denchik.brain.Mode;
 import ru.denchik.brain.Snapshot;
 import ru.denchik.brain.State;
+import ru.denchik.brain.ThreatDetector;
 
 /** Связывает мозг с миром: органы чувств, действия, рюкзак и сохранение. Один Дэнчик на мир. */
 public final class Companion {
     private static final int BACKPACK_SIZE = 18;
     private static final double HEARING = 32;
-    private static final Set<String> FLOWERS = Set.of("dandelion", "poppy", "blue_orchid", "allium",
+    private static final Set<String> GIFTS = Set.of("dandelion", "poppy", "blue_orchid", "allium",
             "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy",
-            "cornflower", "lily_of_the_valley");
-    private static final Set<String> CALM_UNLESS_PROVOKED = Set.of("enderman", "zombified_piglin");
+            "cornflower", "lily_of_the_valley", "diamond", "emerald", "gold_ingot", "cake", "torch");
 
     private final MinecraftServer server;
     private final Brain brain;
@@ -74,8 +74,6 @@ public final class Companion {
     private long ticks;
     private float health = 20;
     private LivingEntity threat;
-    private ItemEntity wantedItem;
-    private BlockPos flower;
     private long nextFlowerAllowed;
     private long nextAttack;
     private Movement movement;
@@ -88,11 +86,12 @@ public final class Companion {
     private long wiggleUntil;
     /** Собранные самим Дэнчиком вещи, которые он может отнести игроку. */
     private final Set<ItemStack> loot = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Map<UUID, Vec3> lastPositions = new HashMap<>();
-    private final Map<UUID, LivingEntity> attackers = new HashMap<>();
-    private final Map<UUID, LivingEntity> lurkers = new HashMap<>();
-    private final Map<UUID, Long> observed = new HashMap<>();
-    private LivingEntity interest;
+    private final Perception perception = new Perception();
+    private final BlockScanner scanner = new BlockScanner();
+    private long lastThink;
+    private long nextThink;
+    /** Событие требует осмотреться прямо сейчас. */
+    private boolean urgent;
     private Action running = Action.IDLE;
     private int observeTicks;
     private boolean warned;
@@ -167,7 +166,14 @@ public final class Companion {
         }
         if (owner != null && brain.mode() == Mode.FOLLOW && !brain.downed()) catchUp(owner);
         if (body == null) return;
-        if (ticks % 10 == 0 || brain.needsRethink()) think();
+        // Обычно думает дважды в секунду, в опасности — пять раз, а после важного события — сразу.
+        if ((urgent || brain.needsRethink() || ticks >= nextThink) && ticks - lastThink >= 2) {
+            think();
+            lastThink = ticks;
+            nextThink = ticks + (brain.threat().level() == ThreatDetector.Level.CALM ? 10 : 4);
+            urgent = false;
+        }
+        exploreBlocks();
         act();
         movement.tick((ServerLevel) body.level());
         speak();
@@ -221,12 +227,10 @@ public final class Companion {
         wanderTarget = null;
         escape = null;
         threat = null;
-        wantedItem = null;
-        flower = null;
-        interest = null;
         running = Action.IDLE;
-        attackers.clear();
-        lurkers.clear();
+        urgent = true;
+        perception.moved();
+        scanner.reset();
         weatherKnown = false;
         if (brain.downed()) {
             body.setPose(Pose.DYING);
@@ -268,91 +272,11 @@ public final class Companion {
         ServerLevel level = (ServerLevel) body.level();
         noticeWorld(level);
 
-        threat = null;
-        for (LivingEntity mob : level.getEntitiesOfClass(LivingEntity.class, body.getBoundingBox().inflate(14, 6, 14),
-                e -> e instanceof Enemy && e.isAlive())) {
-            if (CALM_UNLESS_PROVOKED.contains(path(mob)) || !body.hasLineOfSight(mob)) continue;
-            if (threat == null || body.distanceToSqr(mob) < body.distanceToSqr(threat)) threat = mob;
-        }
-        if (threat != null && path(threat).equals("creeper") && body.distanceTo(threat) < 8) {
-            brain.onEvent(Event.world(Event.Type.CREEPER_NEAR, "creeper"));
-            if (!body.gesturing()) body.play(Gesture.SCARED);
-        }
-
-        wantedItem = null;
-        if (backpack.size() < BACKPACK_SIZE) {
-            for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, body.getBoundingBox().inflate(9, 3, 9),
-                    i -> i.isAlive() && !i.hasPickUpDelay())) {
-                // Не перехватывает лут из-под ног игрока.
-                if (level.players().stream().anyMatch(p -> p.distanceTo(item) < 4)) continue;
-                if (!body.hasLineOfSight(item)) continue;
-                if (wantedItem == null || body.distanceToSqr(item) < body.distanceToSqr(wantedItem)) {
-                    wantedItem = item;
-                }
-            }
-        }
-        if (ticks < nextFlowerAllowed) flower = null;
-        else if (ticks % 40 == 0) flower = findFlower(level);
-
         Snapshot s = new Snapshot();
-        look(level, s);
-        decision = brain.think(s);
-    }
-
-    /** Заполняет снимок мира всем, что Дэнчик сейчас видит. */
-    private void look(ServerLevel level, Snapshot s) {
-        List<LivingEntity> hostiles = level.getEntitiesOfClass(LivingEntity.class,
-                body.getBoundingBox().inflate(24, 8, 24), e -> e instanceof Enemy && e.isAlive());
-        attackers.clear();
-        lurkers.clear();
-        for (ServerPlayer player : level.players()) {
-            double distance = body.distanceTo(player);
-            if (distance > 48 || player.isSpectator() || !player.isAlive()) continue;
-            UUID id = player.getUUID();
-            Snapshot.Seen seen = new Snapshot.Seen(id, name(player), distance);
-            seen.health = player.getHealth() / player.getMaxHealth();
-            seen.holding = path(player.getMainHandItem());
-            seen.needsFood = !player.hasInfiniteMaterials() && player.getFoodData().getFoodLevel() <= 12;
-            Vec3 before = lastPositions.put(id, player.position());
-            seen.moving = before != null && before.distanceToSqr(player.position()) > 0.2;
-
-            LivingEntity attacker = null;
-            LivingEntity lurker = null;
-            Vec3 view = player.getLookAngle();
-            for (LivingEntity mob : hostiles) {
-                boolean hunting = mob instanceof Mob m && m.getTarget() == player;
-                // Крипера в ближний бой не берёт, о нём только предупреждает.
-                if (hunting && !path(mob).equals("creeper")
-                        && (attacker == null || body.distanceToSqr(mob) < body.distanceToSqr(attacker))) {
-                    attacker = mob;
-                }
-                if (CALM_UNLESS_PROVOKED.contains(path(mob)) && !hunting) continue;
-                Vec3 toMob = mob.position().subtract(player.position());
-                boolean behind = view.x * toMob.x + view.z * toMob.z < 0;
-                if (behind && player.distanceTo(mob) < 7 && body.hasLineOfSight(mob)) lurker = mob;
-            }
-            if (attacker != null) {
-                attackers.put(id, attacker);
-                seen.attackerDistance = body.distanceTo(attacker);
-            }
-            if (lurker != null) {
-                lurkers.put(id, lurker);
-                seen.threatBehind = true;
-            }
-            s.players.add(seen);
-        }
-
-        interest = null;
-        observed.values().removeIf(time -> ticks - time > 20 * 300);
-        for (LivingEntity creature : level.getEntitiesOfClass(LivingEntity.class,
-                body.getBoundingBox().inflate(16, 5, 16), e -> e != body && e.isAlive() && !(e instanceof Enemy)
-                        && !(e instanceof ServerPlayer))) {
-            if (path(creature).equals("armor_stand") || observed.containsKey(creature.getUUID())
-                    || !body.hasLineOfSight(creature)) continue;
-            if (interest == null || body.distanceToSqr(creature) < body.distanceToSqr(interest)) interest = creature;
-        }
+        perception.look(level, body, s, backpack.size() < BACKPACK_SIZE, ticks);
         loot.removeIf(stack -> backpack.stream().noneMatch(kept -> kept == stack));
         BlockPos here = body.blockPosition();
+        BlockPos flower = ticks < nextFlowerAllowed ? null : scanner.flower();
 
         s.time = clockOffset + ticks;
         s.health = body.getHealth() / body.getMaxHealth();
@@ -364,15 +288,48 @@ public final class Companion {
         s.darkHere = level.getBrightness(LightLayer.BLOCK, here) < 4
                 && (level.isDarkOutside() || !level.canSeeSky(here)) && canPlaceTorch(level, here);
         s.raining = level.isRaining();
+        s.thundering = level.isThundering();
         s.dimension = dimension;
         s.x = here.getX();
         s.z = here.getZ();
-        s.threatDistance = threat == null ? -1 : body.distanceTo(threat);
-        s.threatName = threat == null ? "" : path(threat);
-        s.itemDistance = wantedItem == null ? -1 : body.distanceTo(wantedItem);
         s.flowerDistance = flower == null ? -1 : Math.sqrt(flower.distSqr(here));
-        s.interest = interest == null ? "" : path(interest);
-        s.interestDistance = interest == null ? -1 : body.distanceTo(interest);
+
+        ThreatDetector.Level before = brain.threat().level();
+        decision = brain.think(s);
+        threat = perception.threat(brain.threat().primary());
+        // Рефлексы: мгновенный взгляд и жест, не дожидаясь смены действия.
+        if (brain.threat().level().compareTo(before) > 0 && threat != null) {
+            movement.look(threat, 30);
+            if (brain.threat().level() == ThreatDetector.Level.CRITICAL && !body.gesturing()) {
+                body.play(Gesture.SCARED);
+            }
+        }
+        ItemEntity treasure = perception.treasure;
+        if (treasure != null) {
+            perception.treasure = null;
+            movement.look(treasure, 40);
+            brain.onEvent(Event.world(Event.Type.FOUND_TREASURE,
+                    BuiltInRegistries.ITEM.getKey(treasure.getItem().getItem()).getPath()));
+        }
+    }
+
+    private void exploreBlocks() {
+        if (brain.downed() || brain.threat().level() != ThreatDetector.Level.CALM) return;
+        BlockScanner.Find find = scanner.tick((ServerLevel) body.level(), body, ticks);
+        if (find == null) return;
+        movement.look(Vec3.atBottomCenterOf(find.pos()).add(0, 0.5, 0), 50);
+        brain.onEvent(Event.world(Event.Type.FOUND_BLOCK, find.block()));
+    }
+
+    /** События игры о появлении и исчезновении сущностей. */
+    public void onEntityLoad(Entity entity) {
+        perception.added(entity);
+        // Враждебный моб появился рядом: осмотреться, не дожидаясь очереди.
+        if (entity instanceof Enemy && near(entity, 20)) urgent = true;
+    }
+
+    public void onEntityUnload(Entity entity) {
+        perception.removed(entity);
     }
 
     private void noticeWorld(ServerLevel level) {
@@ -392,6 +349,7 @@ public final class Companion {
                 body.play(Gesture.SCARED);
             }
             else if (rain && !wasRaining) brain.onEvent(Event.world(Event.Type.RAIN_START, ""));
+            else if (!rain && wasRaining) brain.onEvent(Event.world(Event.Type.RAIN_STOP, ""));
             else if (dark != wasDark && !thunder && !wasThundering) {
                 brain.onEvent(Event.world(dark ? Event.Type.NIGHTFALL : Event.Type.SUNRISE, ""));
             }
@@ -400,21 +358,6 @@ public final class Companion {
         wasRaining = rain;
         wasThundering = thunder;
         weatherKnown = true;
-    }
-
-    private BlockPos findFlower(ServerLevel level) {
-        BlockPos center = body.blockPosition();
-        BlockPos best = null;
-        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-6, -2, -6), center.offset(6, 2, 6))) {
-            if (isFlower(level, pos) && (best == null || pos.distSqr(center) < best.distSqr(center))) {
-                best = pos.immutable();
-            }
-        }
-        return best;
-    }
-
-    private static boolean isFlower(ServerLevel level, BlockPos pos) {
-        return FLOWERS.contains(BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath());
     }
 
     // ------------------------------------------------------------------ действия
@@ -484,25 +427,28 @@ public final class Companion {
             case EXPLORE -> wander(level, true, target);
             case OBSERVE -> observe();
             case DEFEND -> {
-                if (target != null) attack(level, attackers.get(target.getUUID()), 14);
+                if (target != null) attack(level, perception.hunterOf(body, target.getUUID()), 14);
             }
+            case GUARD -> guard(level, target);
             case WARN -> warn(target);
             case SHARE_FOOD -> shareFood(level, target);
             case TORCH -> placeTorch(level, target);
             case DELIVER -> deliver(level, target);
             case COLLECT -> {
-                if (wantedItem == null || !wantedItem.isAlive()) break;
-                movement.look(wantedItem, 2);
-                if (body.distanceTo(wantedItem) < 1.8) pickUp(wantedItem);
+                ItemEntity wanted = perception.wantedItem;
+                if (wanted == null || !wanted.isAlive()) break;
+                movement.look(wanted, 2);
+                if (body.distanceTo(wanted) < 1.8) pickUp(wanted);
                 else {
-                    movement.go(wantedItem.position(), Movement.Gait.WALK);
+                    movement.go(wanted.position(), Movement.Gait.WALK);
                     if (movement.hopeless()) brain.failed(action);
                 }
             }
             case FLOWER -> {
                 // Пока он шёл, на этом месте могли поставить другой блок.
-                if (flower == null || !isFlower(level, flower)) {
-                    flower = null;
+                BlockPos flower = scanner.flower();
+                if (flower == null || !BlockScanner.isFlower(level, flower)) {
+                    scanner.forgetFlower();
                     break;
                 }
                 Vec3 spot = Vec3.atBottomCenterOf(flower);
@@ -513,7 +459,7 @@ public final class Companion {
                     level.destroyBlock(flower, true, body);
                     brain.onEvent(Event.world(Event.Type.PICKED_FLOWER, ""));
                     body.play(Gesture.LOOK_HAND);
-                    flower = null;
+                    scanner.forgetFlower();
                     nextFlowerAllowed = ticks + 20 * 300;
                 } else {
                     movement.go(spot, Movement.Gait.WALK);
@@ -592,12 +538,13 @@ public final class Companion {
     }
 
     private void observe() {
+        LivingEntity interest = perception.interest;
         if (interest == null || !interest.isAlive()) return;
         movement.look(interest, 2);
         if (body.distanceTo(interest) > 4.5) {
             movement.go(interest.position(), Movement.Gait.WALK);
             if (movement.hopeless()) {
-                observed.put(interest.getUUID(), ticks);
+                perception.markObserved(interest, ticks);
                 brain.failed(Action.OBSERVE);
             }
             return;
@@ -605,15 +552,33 @@ public final class Companion {
         movement.stop();
         if (++observeTicks >= 60) {
             observeTicks = 0;
-            observed.put(interest.getUUID(), ticks);
+            perception.markObserved(interest, ticks);
             brain.onEvent(Event.world(Event.Type.OBSERVED, path(interest)));
-            interest = null;
         }
+    }
+
+    /** Насторожился: следит за угрозой и, если вооружён, встаёт между ней и игроком. */
+    private void guard(ServerLevel level, ServerPlayer companion) {
+        if (threat == null || !threat.isAlive()) {
+            movement.stop();
+            movement.glanceAround(level, false);
+            return;
+        }
+        movement.look(threat, 2);
+        if (companion == null || weaponIndex() < 0 || body.distanceTo(companion) > 12) {
+            movement.stop();
+            return;
+        }
+        Vec3 toThreat = threat.position().subtract(companion.position());
+        if (toThreat.lengthSqr() < 0.01) return;
+        Vec3 post = companion.position().add(toThreat.normalize().scale(2));
+        if (body.distanceToSqr(post) > 2.0) movement.go(post, Movement.Gait.WALK);
+        else movement.stop();
     }
 
     /** Показывает пальцем на моба, которого игрок не видит. */
     private void warn(ServerPlayer target) {
-        LivingEntity mob = target == null ? null : lurkers.get(target.getUUID());
+        LivingEntity mob = target == null ? null : perception.lurker(target.getUUID());
         if (warned) return;
         if (mob == null) {
             brain.failed(Action.WARN);
@@ -732,6 +697,8 @@ public final class Companion {
         BlockPos spot = safeSpot((ServerLevel) owner.level(), owner.blockPosition());
         movement.stop();
         body.teleportTo(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5);
+        perception.moved();
+        urgent = true;
     }
 
     // ------------------------------------------------------------------ рюкзак
@@ -742,7 +709,7 @@ public final class Companion {
         backpack.add(picked);
         if (!isWeapon(picked) && !isGoodFood(picked) && !path(picked).equals("torch")) loot.add(picked);
         item.discard();
-        wantedItem = null;
+        perception.wantedItem = null;
         equipWeapon();
         brain.onEvent(Event.world(Event.Type.PICKED_ITEM, ""));
     }
@@ -833,8 +800,7 @@ public final class Companion {
         } else {
             Event.Type type = isWeapon(held) ? Event.Type.GIFT_WEAPON
                     : isGoodFood(held) ? Event.Type.GIFT_FOOD
-                    : FLOWERS.contains(item) || item.equals("diamond") || item.equals("emerald")
-                    || item.equals("gold_ingot") || item.equals("cake") || item.equals("torch") ? Event.Type.GIFT : null;
+                    : GIFTS.contains(item) ? Event.Type.GIFT : null;
             if (type == null || backpack.size() >= BACKPACK_SIZE) return;
             // Факелы берёт всей пачкой, остальное по одному.
             int count = item.equals("torch") ? held.getCount() : 1;
@@ -858,15 +824,45 @@ public final class Companion {
 
     public void afterDamage(LivingEntity entity, DamageSource source) {
         if (body == null) return;
-        if (entity == body && !brain.downed() && source.getEntity() instanceof ServerPlayer attacker) {
-            event(Event.Type.HIT_ME, attacker, "");
+        if (entity == body) {
+            if (brain.downed()) return;
+            if (source.getEntity() instanceof ServerPlayer attacker) {
+                event(Event.Type.HIT_ME, attacker, "");
+            } else {
+                brain.onEvent(Event.world(Event.Type.ME_HURT, source.getMsgId()));
+                if (source.getEntity() != null) movement.look(source.getEntity(), 30);
+            }
         } else if (entity instanceof ServerPlayer player && near(player, 24)) {
-            if (player.getHealth() < player.getMaxHealth() * 0.35f) {
+            boolean byMob = source.getEntity() instanceof Enemy;
+            event(byMob ? Event.Type.PLAYER_ATTACKED : Event.Type.PLAYER_HURT, player, source.getMsgId());
+            if (byMob && player.getHealth() < player.getMaxHealth() * 0.35f) {
                 event(Event.Type.PLAYER_HURT, player, source.getMsgId());
-            } else if (source.getEntity() instanceof Enemy) {
-                event(Event.Type.PLAYER_ATTACKED, player, "");
             }
         }
+    }
+
+    public void onPlayerAttack(ServerPlayer player, Entity victim) {
+        if (victim != body && victim instanceof LivingEntity && !(victim instanceof Enemy)
+                && !(victim instanceof ServerPlayer) && near(victim, 16)) {
+            event(Event.Type.PLAYER_HIT_ANIMAL, player, path(victim));
+        }
+    }
+
+    /** Игрок что-то делает с блоком: открывает сундук или достаёт опасную вещь. */
+    public void onPlayerUseBlock(ServerPlayer player, BlockPos pos, ItemStack held) {
+        if (!near(player, 16)) return;
+        String item = path(held);
+        if (item.equals("tnt") || item.equals("lava_bucket") || item.equals("flint_and_steel")) {
+            event(Event.Type.PLAYER_DANGEROUS_ITEM, player, item);
+            return;
+        }
+        String block = BuiltInRegistries.BLOCK.getKey(
+                ((ServerLevel) player.level()).getBlockState(pos).getBlock()).getPath();
+        if (block.endsWith("chest") || block.equals("barrel")) event(Event.Type.PLAYER_OPENED_CHEST, player, block);
+    }
+
+    public void onPlayerSleep(ServerPlayer player) {
+        if (near(player, 24)) event(Event.Type.PLAYER_SLEEP, player, "");
     }
 
     /** Вместо смерти Дэнчик ложится, пока игрок его не ударит. /kill и пустота действуют как обычно. */
@@ -896,12 +892,9 @@ public final class Companion {
             if (source.getEntity() == body) {
                 brain.onEvent(Event.world(Event.Type.I_KILLED_MOB, path(entity)));
                 body.play(Gesture.CHEER);
-                for (Map.Entry<UUID, LivingEntity> defended : attackers.entrySet()) {
-                    ServerPlayer player = server.getPlayerList().getPlayer(defended.getKey());
-                    if (defended.getValue() == entity && player != null) {
-                        event(Event.Type.HELPED_DEFEND, player, path(entity));
-                    }
-                }
+                UUID prey = perception.huntedBy(entity);
+                ServerPlayer defended = prey == null ? null : server.getPlayerList().getPlayer(prey);
+                if (defended != null) event(Event.Type.HELPED_DEFEND, defended, path(entity));
             } else if (source.getEntity() instanceof ServerPlayer player && near(player, 24)) {
                 boolean saved = entity.distanceTo(body) < 7
                         && (decision.action() == Action.FLEE || decision.action() == Action.FIGHT || brain.downed());
@@ -942,10 +935,14 @@ public final class Companion {
             case PET -> liking < -15 ? Gesture.SHAKE : Gesture.NOD;
             case GIFT, GIFT_FOOD, GIFT_WEAPON, DEFENDED_ME -> Gesture.CHEER;
             case HIT_ME, WOKEN -> Gesture.ANGRY;
+            case PLAYER_DANGEROUS_ITEM, PLAYER_HIT_ANIMAL -> Gesture.SHAKE;
+            case PLAYER_SLEEP -> Gesture.NOD;
             case PLAYER_DIED -> liking < -15 ? Gesture.CHEER : Gesture.FACEPALM;
             default -> null;
         };
         if (gesture != null) body.play(gesture);
+        // Поворачивается к тому, кто что-то сделал, если не занят угрозой.
+        if (brain.threat().level() == ThreatDetector.Level.CALM && near(player, 16)) movement.look(player, 30);
     }
 
     private void speak() {
@@ -953,7 +950,7 @@ public final class Companion {
         if (line == null) return;
         // Говоря, поворачивается к ближайшему игроку (если не занят дракой или бегством).
         Action action = decision.action();
-        if (!brain.downed() && action.state != State.SURVIVAL && action != Action.WARN && action != Action.DEFEND) {
+        if (!brain.downed() && action.state != State.SURVIVAL && action.state != State.ALERT && action != Action.WARN && action != Action.DEFEND) {
             ServerPlayer listener = null;
             for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
                 if (body.distanceTo(player) < 12 && (listener == null

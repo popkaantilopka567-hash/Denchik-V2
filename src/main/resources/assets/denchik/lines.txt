@@ -324,3 +324,86 @@
 Помнишь, как я тебя накормил?
 [recall.helped_defend]
 Я тебя тогда отбил. Просто напоминаю.
+[do.guard]
+Тихо. Тут кто-то есть.
+Стой за мной. Я смотрю.
+[me_hurt]
+Ай! Это ещё откуда?
+Минус хп. Кто это сделал?
+[me_hurt.fall]
+Ноги... кто поставил тут высоту?
+[me_hurt.lava]
+ГОРЯЧО! Горячо-горячо!
+[me_hurt.drown]
+Буль. Мне... нужен... воздух.
+[me_hurt.inFire]
+Я горю! Это не метафора!
+[me_hurt.onFire]
+Туши меня! Ну или хоть посочувствуй.
+[threat_spotted]
+Вижу гостей. Аккуратно.
+Кто-то враждебный рядом.
+[threat_spotted.zombie]
+Зомби. Мычит. Подходить не надо.
+[threat_spotted.skeleton]
+Скелет с луком. Не стой на линии.
+[threat_spotted.spider]
+Паук. Восемь ног и ни одной извилины.
+[threat_spotted.creeper]
+Зелёный. Держим дистанцию.
+[threat_spotted.enderman]
+Эндермен злой. Кто на него смотрел?
+[threat_spotted.warden]
+Это Варден. Не дыши.
+[all_clear]
+Вроде чисто.
+Отбой тревоги. Можно выдыхать.
+[player_hurt.fall]
+{name}, ступеньки придумали не просто так.
+[player_hurt.lava]
+{name}, ЛАВА! Вылезай!
+[player_hurt.drown]
+{name}, всплывай!
+[player_hurt.onFire]
+{name}, ты горишь. В плохом смысле.
+[rain_stop]
+Кончился. Наконец-то.
+Дождь всё. Настроение +1.
+[player_sleep]
+Спишь? Ладно, я покараулю.
+Спокойной ночи. Наверное.
+[player_opened_chest]
+Что там у тебя в сундуке?
+Инвентаризация? Скукота.
+[player_dangerous_item]
+{name}, ты что задумал?
+[player_dangerous_item.tnt]
+{name}. Это динамит. Я отойду.
+[player_dangerous_item.lava_bucket]
+Только не разлей на меня.
+[player_dangerous_item.flint_and_steel]
+Пиромания началась.
+[player_hit_animal]
+Животное-то тебе что сделало?
+Эх. Жалко зверюгу.
+[found_treasure]
+Это что там блестит? Ценное!
+Вот это находка. Я первый увидел.
+[found_block]
+Нашёл кое-что интересное.
+[found_block.chest]
+Сундук! Чей, интересно?
+[found_block.spawner]
+Спавнер. Тут пахнет проблемами.
+[found_block.trial_spawner]
+Испытания. Можно я не буду участвовать?
+[found_block.amethyst_cluster]
+Аметисты. Звенят.
+[found_block.bell]
+Колокол. Нет, не буду. Ну разок.
+[found_block.enchanting_table]
+Стол зачарования. Магия, ты кто такая.
+[recall.found_block]
+Помнишь, я тут кое-что находил?
+[recall.found_treasure]
+А помнишь, как блестело? Приятно.

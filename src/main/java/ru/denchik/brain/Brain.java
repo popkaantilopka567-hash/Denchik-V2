@@ -38,6 +38,8 @@ public final class Brain {
     private final Map<Action, Long> blockedUntil = new EnumMap<>(Action.class);
     private final Map<UUID, Long> lastMoved = new LinkedHashMap<>();
     private boolean interrupted;
+    private final ThreatDetector detector = new ThreatDetector();
+    private ThreatDetector.Report threat = ThreatDetector.Report.CALM;
     private long whimUntil = 0;
     private long nextWhim = -1;
 
@@ -97,6 +99,11 @@ public final class Brain {
 
     public GoalSystem goals() {
         return goals;
+    }
+
+    /** Последняя оценка опасности. */
+    public ThreatDetector.Report threat() {
+        return threat;
     }
 
     public double energy() {
@@ -280,8 +287,10 @@ public final class Brain {
                 importance = 8;
             }
             case PLAYER_HURT -> {
-                if (r == null || r.affinity < 0 || !ready("player_hurt", 20 * 45)) return;
+                interrupted = true;
+                if (r == null || r.affinity < 0 || !ready("player_hurt", 20 * 20)) return;
                 feel(Emotion.FEAR, 5);
+                if (lines.has("player_hurt." + event.detail())) key = "player_hurt." + event.detail();
             }
             case PLAYER_KILLED_MOB -> {
                 if (r != null) r.change(0.5 * fade, 0.5);
@@ -333,8 +342,66 @@ public final class Brain {
                 if (lines.has("new_dimension." + event.detail())) key = "new_dimension." + event.detail();
             }
             case CREEPER_NEAR -> {
-                feel(Emotion.FEAR, 35);
                 if (!ready("creeper", 20 * 20)) return;
+                feel(Emotion.FEAR, 35);
+            }
+            case ME_HURT -> {
+                detector.noteDamage(0.3, clock);
+                interrupted = true;
+                if (!ready("me_hurt", 20 * 8)) return;
+                feel(Emotion.FEAR, 12 * (1.2 - personality.courage));
+                importance = 4;
+                if (lines.has("me_hurt." + event.detail())) key = "me_hurt." + event.detail();
+            }
+            case THREAT_SPOTTED -> {
+                if (!ready("spotted." + event.detail(), 20 * 45)) return;
+                feel(Emotion.FEAR, 8 * (1.2 - personality.courage));
+                feel(Emotion.BOREDOM, -20);
+                importance = 3;
+                if (lines.has("threat_spotted." + event.detail())) key = "threat_spotted." + event.detail();
+            }
+            case ALL_CLEAR -> {
+                feel(Emotion.FEAR, -15);
+                importance = 1;
+                if (!ready("all_clear", 20 * 60)) return;
+            }
+            case RAIN_STOP -> {
+                feel(Emotion.SADNESS, -10);
+                importance = 1;
+            }
+            case PLAYER_SLEEP -> {
+                if (!ready("sleep", 20 * 120)) return;
+            }
+            case PLAYER_OPENED_CHEST -> {
+                feel(Emotion.CURIOSITY, 4);
+                importance = 1;
+                if (!ready("chest", 20 * 180)) return;
+            }
+            case PLAYER_DANGEROUS_ITEM -> {
+                if (!ready("danger." + event.detail(), 20 * 30)) return;
+                feel(Emotion.FEAR, 15);
+                importance = 4;
+                if (lines.has("player_dangerous_item." + event.detail())) {
+                    key = "player_dangerous_item." + event.detail();
+                }
+            }
+            case PLAYER_HIT_ANIMAL -> {
+                if (!ready("animal", 20 * 90)) return;
+                if (r != null) r.change(-0.5, -0.5);
+                feel(Emotion.SADNESS, 5);
+            }
+            case FOUND_TREASURE -> {
+                if (!ready("treasure", 20 * 30)) return;
+                feel(Emotion.JOY, 15);
+                feel(Emotion.CURIOSITY, 15);
+                importance = 6;
+            }
+            case FOUND_BLOCK -> {
+                if (!ready("block", 20 * 120)) return;
+                feel(Emotion.CURIOSITY, 15);
+                feel(Emotion.BOREDOM, -15);
+                importance = 4;
+                if (lines.has("found_block." + event.detail())) key = "found_block." + event.detail();
             }
             case MODE_CHANGED -> {
                 return;
@@ -453,12 +520,27 @@ public final class Brain {
         if (nextWhim < 0) nextWhim = clock + 20 * 120;
         if (clock >= nextWhim) {
             nextWhim = clock + 20 * (150 + random.nextInt(200));
-            if (mode == Mode.FOLLOW && s.threatDistance < 0 && !s.dark) {
+            if (mode == Mode.FOLLOW && threat.level() == ThreatDetector.Level.CALM && !s.dark) {
                 whimUntil = clock + 20 * 25;
                 say("whim", "", "", Priority.NORMAL);
             }
         }
-        if (s.threatDistance >= 0) whimUntil = 0;
+        ThreatDetector.Level before = threat.level();
+        threat = detector.assess(s, personality.courage, id -> relations.containsKey(id)
+                && relations.get(id).affinity >= -15);
+        boolean calm = threat.level() == ThreatDetector.Level.CALM;
+        if (!calm) whimUntil = 0;
+        if (threat.level() != before) {
+            interrupted = true;
+            if (before == ThreatDetector.Level.CALM && threat.primary() != null) {
+                onEvent(Event.world(Event.Type.THREAT_SPOTTED, threat.primary().kind));
+            } else if (calm && before.compareTo(ThreatDetector.Level.DANGER) >= 0) {
+                onEvent(Event.world(Event.Type.ALL_CLEAR, ""));
+            }
+        }
+        if (threat.primary() != null && threat.primary().kind.equals("creeper") && threat.primary().distance < 8) {
+            onEvent(Event.world(Event.Type.CREEPER_NEAR, "creeper"));
+        }
 
         if (map.visit(s.dimension, s.x, s.z)) onEvent(Event.world(Event.Type.DISCOVERED, ""));
         goals.expire(clock);
@@ -468,14 +550,14 @@ public final class Brain {
 
         UUID target = chooseCompanion(s);
         Snapshot.Seen companion = target == null ? null : s.player(target);
-        if (s.threatDistance >= 0 && !s.armed) {
+        if (threat.level().compareTo(ThreatDetector.Level.DANGER) >= 0 && !s.armed) {
             feel(Emotion.FEAR, dt * 0.15 * (1 - personality.courage));
         }
 
-        Action before = states.action();
+        Action previous = states.action();
         Option choice = states.choose(UtilityAI.evaluate(this, s, companion), clock, interrupted, random);
         interrupted = false;
-        if (choice.action() != before) announce(choice, companion, s);
+        if (choice.action() != previous) announce(choice, companion, s);
         chatter(s, companion);
         return new Decision(choice.action(), choice.player() != null ? choice.player() : target);
     }
@@ -487,7 +569,8 @@ public final class Brain {
             lastSlap = clock;
             say("slap", name, "", Priority.URGENT);
         } else if (ready("do." + choice.action(), 20 * 90)) {
-            say("do." + choice.action().name().toLowerCase(), name, s.threatName, choice.priority());
+            say("do." + choice.action().name().toLowerCase(), name,
+                    threat.primary() == null ? "" : threat.primary().kind, choice.priority());
         }
     }
 
@@ -496,6 +579,7 @@ public final class Brain {
             case RESTING -> 0.08;
             case DOWNED -> 0.02;
             case SURVIVAL, HELPING -> -0.012;
+            case ALERT -> -0.004;
             case ACTIVITY -> -0.009;
             case COMPANION -> states.action() == Action.FOLLOW ? -0.007 : -0.002;
             case IDLE -> -0.001;
@@ -529,7 +613,7 @@ public final class Brain {
     }
 
     private void chatter(Snapshot s, Snapshot.Seen companion) {
-        if (companion == null || companion.distance > 12 || s.threatDistance >= 0) return;
+        if (companion == null || companion.distance > 12 || threat.level() != ThreatDetector.Level.CALM) return;
         if (clock - lastChatter < CHATTER_GAP || clock - lastSpeech < CHATTER_GAP / 2) return;
         lastChatter = clock + random.nextInt(20 * 45);
         Relationship r = relation(companion.id, companion.name);

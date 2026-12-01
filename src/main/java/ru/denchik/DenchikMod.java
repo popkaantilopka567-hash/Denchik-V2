@@ -1,10 +1,14 @@
 package ru.denchik;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -46,7 +50,8 @@ public class DenchikMod implements ModInitializer {
         FabricDefaultAttributeRegistry.register(DENCHIK, DenchikEntity.createDenchikAttributes());
         PayloadTypeRegistry.clientboundPlay().register(SayPayload.TYPE, SayPayload.CODEC);
 
-        ServerLifecycleEvents.SERVER_STARTED.register(server -> companion = new Companion(server));
+        // До загрузки миров, чтобы не пропустить события о появлении сущностей.
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> companion = new Companion(server));
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             if (companion != null) companion.shutdown();
             companion = null;
@@ -71,6 +76,27 @@ public class DenchikMod implements ModInitializer {
             if (companion != null && player instanceof ServerPlayer serverPlayer) {
                 companion.onBlockBroken(serverPlayer, state);
             }
+        });
+        ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+            if (companion != null) companion.onEntityLoad(entity);
+        });
+        ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
+            if (companion != null) companion.onEntityUnload(entity);
+        });
+        AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+            if (companion != null && player instanceof ServerPlayer serverPlayer && !player.isSpectator()) {
+                companion.onPlayerAttack(serverPlayer, entity);
+            }
+            return InteractionResult.PASS;
+        });
+        UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
+            if (companion != null && player instanceof ServerPlayer serverPlayer && !player.isSpectator()) {
+                companion.onPlayerUseBlock(serverPlayer, hit.getBlockPos(), player.getItemInHand(hand));
+            }
+            return InteractionResult.PASS;
+        });
+        EntitySleepEvents.START_SLEEPING.register((entity, pos) -> {
+            if (companion != null && entity instanceof ServerPlayer player) companion.onPlayerSleep(player);
         });
         UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
             if (!(entity instanceof DenchikEntity) || hand != InteractionHand.MAIN_HAND || player.isSpectator()) {

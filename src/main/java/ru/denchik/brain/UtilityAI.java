@@ -32,21 +32,21 @@ final class UtilityAI {
         return Math.max(0, 1 - distance / range);
     }
 
-    private static boolean brave(Brain b, Snapshot s) {
-        return s.armed && !s.threatName.equals("creeper") && s.health > 0.35
-                && b.personality().courage + b.feeling(Emotion.ANGER) / 200 > 0.3;
-    }
-
+    /** Переводит совет Threat Detector в варианты действий. */
     private static void survival(Brain b, Snapshot s, List<Option> out) {
-        if (s.threatDistance >= 0) {
-            double near = closeness(s.threatDistance, 16);
-            boolean creeper = s.threatName.equals("creeper");
-            if (brave(b, s) && s.threatDistance < 10) {
-                add(b, out, Action.FIGHT, 0.6 + 0.4 * near, Priority.URGENT, null);
-            } else if (creeper || !s.armed || s.health <= 0.35) {
-                Priority p = (creeper && s.threatDistance < 8) || s.health <= 0.35 ? Priority.CRITICAL
-                        : s.threatDistance < 9 ? Priority.URGENT : Priority.IMPORTANT;
-                add(b, out, Action.FLEE, 0.4 + 0.6 * near, p, null);
+        ThreatDetector.Report t = b.threat();
+        Priority urgency = switch (t.level()) {
+            case CRITICAL -> Priority.CRITICAL;
+            case DANGER -> Priority.URGENT;
+            default -> Priority.IMPORTANT;
+        };
+        double score = Math.min(1, t.score());
+        switch (t.advice()) {
+            case RETREAT -> add(b, out, Action.FLEE, 0.6 + 0.4 * score, urgency, null);
+            case ENGAGE -> add(b, out, Action.FIGHT, 0.6 + 0.4 * score, Priority.URGENT, null);
+            case PROTECT -> add(b, out, Action.DEFEND, 0.7 + 0.4 * score, Priority.URGENT, t.protect());
+            case WATCH -> add(b, out, Action.GUARD, 0.55 + 0.4 * score, Priority.IMPORTANT, ward(b, s));
+            case NONE -> {
             }
         }
         if (s.hasFood && s.health < 0.75) {
@@ -62,15 +62,23 @@ final class UtilityAI {
         }
     }
 
+    /** Кого прикрывать, насторожившись: ближайшего игрока без обид. В режиме «стоять» никуда не идёт. */
+    private static UUID ward(Brain b, Snapshot s) {
+        if (b.mode() == Mode.STAY) return null;
+        Snapshot.Seen best = null;
+        for (Snapshot.Seen p : s.players) {
+            if (b.relation(p.id, p.name).affinity < -15) continue;
+            if (best == null || p.distance < best.distance) best = p;
+        }
+        return best == null ? null : best.id;
+    }
+
     private static void helping(Brain b, Snapshot s, List<Option> out) {
         for (Snapshot.Seen p : s.players) {
             double liking = b.relation(p.id, p.name).affinity;
             if (liking < -15) continue; // обидчикам не помогает
             double bond = 0.5 + Math.max(0, liking) / 200;
-            if (p.attackerDistance >= 0 && p.attackerDistance < 20 && s.armed && s.health > 0.35) {
-                add(b, out, Action.DEFEND, 0.5 + 0.4 * bond, Priority.URGENT, p.id);
-            }
-            if (p.threatBehind && p.distance < 20) {
+            if (p.id.equals(b.threat().warn()) && p.distance < 20) {
                 add(b, out, Action.WARN, 0.55 + 0.3 * bond, Priority.URGENT, p.id);
             }
             if (b.mode() == Mode.STAY) continue;
@@ -108,7 +116,7 @@ final class UtilityAI {
     }
 
     private static void leisure(Brain b, Snapshot s, Snapshot.Seen c, List<Option> out) {
-        if (s.threatDistance >= 0) return;
+        if (b.threat().level() != ThreatDetector.Level.CALM) return;
         double boredom = b.feeling(Emotion.BOREDOM) / 100;
         double curiosity = b.feeling(Emotion.CURIOSITY) / 100;
         double tired = 1 - b.energy() / 100;
