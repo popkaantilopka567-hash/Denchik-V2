@@ -8,7 +8,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -29,23 +31,27 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.util.LandRandomPos;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
+import ru.denchik.brain.Action;
 import ru.denchik.brain.Brain;
 import ru.denchik.brain.BrainStore;
 import ru.denchik.brain.Decision;
 import ru.denchik.brain.Event;
-import ru.denchik.brain.Goal;
 import ru.denchik.brain.Lines;
 import ru.denchik.brain.Mode;
 import ru.denchik.brain.Snapshot;
+import ru.denchik.brain.State;
 
 /** Связывает мозг с миром: органы чувств, действия, рюкзак и сохранение. Один Дэнчик на мир. */
 public final class Companion {
@@ -64,7 +70,7 @@ public final class Companion {
     private final long clockOffset;
 
     private DenchikEntity body;
-    private Decision decision = new Decision(Goal.IDLE, null);
+    private Decision decision = new Decision(Action.IDLE, null);
     private long ticks;
     private float health = 20;
     private LivingEntity threat;
@@ -80,6 +86,16 @@ public final class Companion {
     private long retreatUntil;
     private float strafeSide = 0.5f;
     private long wiggleUntil;
+    /** Собранные самим Дэнчиком вещи, которые он может отнести игроку. */
+    private final Set<ItemStack> loot = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<UUID, Vec3> lastPositions = new HashMap<>();
+    private final Map<UUID, LivingEntity> attackers = new HashMap<>();
+    private final Map<UUID, LivingEntity> lurkers = new HashMap<>();
+    private final Map<UUID, Long> observed = new HashMap<>();
+    private LivingEntity interest;
+    private Action running = Action.IDLE;
+    private int observeTicks;
+    private boolean warned;
     private String dimension;
     private boolean wasDark;
     private boolean wasRaining;
@@ -151,7 +167,7 @@ public final class Companion {
         }
         if (owner != null && brain.mode() == Mode.FOLLOW && !brain.downed()) catchUp(owner);
         if (body == null) return;
-        if (ticks % 10 == 0) think();
+        if (ticks % 10 == 0 || brain.needsRethink()) think();
         act();
         movement.tick((ServerLevel) body.level());
         speak();
@@ -207,6 +223,10 @@ public final class Companion {
         threat = null;
         wantedItem = null;
         flower = null;
+        interest = null;
+        running = Action.IDLE;
+        attackers.clear();
+        lurkers.clear();
         weatherKnown = false;
         if (brain.downed()) {
             body.setPose(Pose.DYING);
@@ -248,14 +268,6 @@ public final class Companion {
         ServerLevel level = (ServerLevel) body.level();
         noticeWorld(level);
 
-        List<Snapshot.Seen> seen = new ArrayList<>();
-        for (ServerPlayer player : level.players()) {
-            double distance = body.distanceTo(player);
-            if (distance > 48 || player.isSpectator() || !player.isAlive()) continue;
-            seen.add(new Snapshot.Seen(player.getUUID(), name(player), distance,
-                    player.getHealth() / player.getMaxHealth(), path(player.getMainHandItem())));
-        }
-
         threat = null;
         for (LivingEntity mob : level.getEntitiesOfClass(LivingEntity.class, body.getBoundingBox().inflate(14, 6, 14),
                 e -> e instanceof Enemy && e.isAlive())) {
@@ -282,20 +294,85 @@ public final class Companion {
         if (ticks < nextFlowerAllowed) flower = null;
         else if (ticks % 40 == 0) flower = findFlower(level);
 
-        decision = brain.think(new Snapshot(
-                clockOffset + ticks,
-                body.getHealth() / body.getMaxHealth(),
-                weaponIndex() >= 0,
-                foodIndex() >= 0,
-                level.isDarkOutside(),
-                level.isRaining(),
-                level.isThundering(),
-                dimension,
-                seen,
-                threat == null ? -1 : body.distanceTo(threat),
-                threat == null ? "" : path(threat),
-                wantedItem == null ? -1 : body.distanceTo(wantedItem),
-                flower == null ? -1 : Math.sqrt(flower.distSqr(body.blockPosition()))));
+        Snapshot s = new Snapshot();
+        look(level, s);
+        decision = brain.think(s);
+    }
+
+    /** Заполняет снимок мира всем, что Дэнчик сейчас видит. */
+    private void look(ServerLevel level, Snapshot s) {
+        List<LivingEntity> hostiles = level.getEntitiesOfClass(LivingEntity.class,
+                body.getBoundingBox().inflate(24, 8, 24), e -> e instanceof Enemy && e.isAlive());
+        attackers.clear();
+        lurkers.clear();
+        for (ServerPlayer player : level.players()) {
+            double distance = body.distanceTo(player);
+            if (distance > 48 || player.isSpectator() || !player.isAlive()) continue;
+            UUID id = player.getUUID();
+            Snapshot.Seen seen = new Snapshot.Seen(id, name(player), distance);
+            seen.health = player.getHealth() / player.getMaxHealth();
+            seen.holding = path(player.getMainHandItem());
+            seen.needsFood = !player.hasInfiniteMaterials() && player.getFoodData().getFoodLevel() <= 12;
+            Vec3 before = lastPositions.put(id, player.position());
+            seen.moving = before != null && before.distanceToSqr(player.position()) > 0.2;
+
+            LivingEntity attacker = null;
+            LivingEntity lurker = null;
+            Vec3 view = player.getLookAngle();
+            for (LivingEntity mob : hostiles) {
+                boolean hunting = mob instanceof Mob m && m.getTarget() == player;
+                // Крипера в ближний бой не берёт, о нём только предупреждает.
+                if (hunting && !path(mob).equals("creeper")
+                        && (attacker == null || body.distanceToSqr(mob) < body.distanceToSqr(attacker))) {
+                    attacker = mob;
+                }
+                if (CALM_UNLESS_PROVOKED.contains(path(mob)) && !hunting) continue;
+                Vec3 toMob = mob.position().subtract(player.position());
+                boolean behind = view.x * toMob.x + view.z * toMob.z < 0;
+                if (behind && player.distanceTo(mob) < 7 && body.hasLineOfSight(mob)) lurker = mob;
+            }
+            if (attacker != null) {
+                attackers.put(id, attacker);
+                seen.attackerDistance = body.distanceTo(attacker);
+            }
+            if (lurker != null) {
+                lurkers.put(id, lurker);
+                seen.threatBehind = true;
+            }
+            s.players.add(seen);
+        }
+
+        interest = null;
+        observed.values().removeIf(time -> ticks - time > 20 * 300);
+        for (LivingEntity creature : level.getEntitiesOfClass(LivingEntity.class,
+                body.getBoundingBox().inflate(16, 5, 16), e -> e != body && e.isAlive() && !(e instanceof Enemy)
+                        && !(e instanceof ServerPlayer))) {
+            if (path(creature).equals("armor_stand") || observed.containsKey(creature.getUUID())
+                    || !body.hasLineOfSight(creature)) continue;
+            if (interest == null || body.distanceToSqr(creature) < body.distanceToSqr(interest)) interest = creature;
+        }
+        loot.removeIf(stack -> backpack.stream().noneMatch(kept -> kept == stack));
+        BlockPos here = body.blockPosition();
+
+        s.time = clockOffset + ticks;
+        s.health = body.getHealth() / body.getMaxHealth();
+        s.armed = weaponIndex() >= 0;
+        s.hasFood = foodIndex() >= 0;
+        s.hasTorch = torchIndex() >= 0;
+        s.hasLoot = !loot.isEmpty();
+        s.dark = level.isDarkOutside();
+        s.darkHere = level.getBrightness(LightLayer.BLOCK, here) < 4
+                && (level.isDarkOutside() || !level.canSeeSky(here)) && canPlaceTorch(level, here);
+        s.raining = level.isRaining();
+        s.dimension = dimension;
+        s.x = here.getX();
+        s.z = here.getZ();
+        s.threatDistance = threat == null ? -1 : body.distanceTo(threat);
+        s.threatName = threat == null ? "" : path(threat);
+        s.itemDistance = wantedItem == null ? -1 : body.distanceTo(wantedItem);
+        s.flowerDistance = flower == null ? -1 : Math.sqrt(flower.distSqr(here));
+        s.interest = interest == null ? "" : path(interest);
+        s.interestDistance = interest == null ? -1 : body.distanceTo(interest);
     }
 
     private void noticeWorld(ServerLevel level) {
@@ -352,22 +429,30 @@ public final class Companion {
         }
         ServerPlayer target = decision.player() == null ? null : server.getPlayerList().getPlayer(decision.player());
         if (target != null && target.level() != level) target = null;
-        Goal goal = decision.goal();
+        Action action = decision.action();
+        if (action != running) {
+            running = action;
+            wanderTarget = null;
+            nextWander = 0;
+            escape = null;
+            observeTicks = 0;
+            warned = false;
+        }
         // Приседает, когда отдыхает, крадётся вместе с игроком или «здоровается» шифтом.
         boolean sneakAlong = target != null && target.isShiftKeyDown() && body.distanceTo(target) < 8
-                && (goal == Goal.FOLLOW || goal == Goal.WATCH || goal == Goal.APPROACH);
+                && (action == Action.FOLLOW || action == Action.WATCH || action == Action.APPROACH);
         boolean wiggle = ticks < wiggleUntil && (ticks / 4) % 2 == 0;
         boolean crouch = sneakAlong || wiggle;
         body.setPose(crouch ? Pose.CROUCHING : Pose.STANDING);
-        body.setSitting(goal == Goal.REST && body.onGround() && !body.isInWater() && !crouch);
+        body.setSitting(action == Action.REST && body.onGround() && !body.isInWater() && !crouch);
         // Стоя без дела, иногда чешет голову, потягивается или разглядывает руку.
-        if ((goal == Goal.IDLE || goal == Goal.WATCH || goal == Goal.STAY || goal == Goal.EXPLORE)
+        if ((action == Action.IDLE || action == Action.WATCH || action == Action.STAY || action == Action.WALK)
                 && movement.arrived() && !body.gesturing() && body.getRandom().nextInt(300) == 0) {
             Gesture[] habits = {Gesture.SCRATCH, Gesture.STRETCH, Gesture.LOOK_HAND, Gesture.SHRUG};
             body.play(habits[body.getRandom().nextInt(habits.length)]);
         }
 
-        switch (goal) {
+        switch (action) {
             case FOLLOW, APPROACH -> {
                 if (target == null) break;
                 double distance = body.distanceTo(target);
@@ -380,7 +465,7 @@ public final class Companion {
                     movement.go(target.position(), gait);
                     movement.glanceAround(level, true);
                     // Путь найти не выходит, а хозяин далеко: телепорт, чтобы не потеряться.
-                    if (goal == Goal.FOLLOW && movement.hopeless() && distance > 10 && target.onGround()) {
+                    if (action == Action.FOLLOW && movement.hopeless() && distance > 10 && target.onGround()) {
                         teleportNear(target);
                     }
                 }
@@ -395,16 +480,31 @@ public final class Companion {
                 movement.stop();
                 movement.glanceAround(level, false);
             }
-            case EXPLORE -> explore(level);
+            case WALK -> wander(level, false, target);
+            case EXPLORE -> wander(level, true, target);
+            case OBSERVE -> observe();
+            case DEFEND -> {
+                if (target != null) attack(level, attackers.get(target.getUUID()), 14);
+            }
+            case WARN -> warn(target);
+            case SHARE_FOOD -> shareFood(level, target);
+            case TORCH -> placeTorch(level, target);
+            case DELIVER -> deliver(level, target);
             case COLLECT -> {
                 if (wantedItem == null || !wantedItem.isAlive()) break;
                 movement.look(wantedItem, 2);
                 if (body.distanceTo(wantedItem) < 1.8) pickUp(wantedItem);
-                else movement.go(wantedItem.position(), Movement.Gait.WALK);
+                else {
+                    movement.go(wantedItem.position(), Movement.Gait.WALK);
+                    if (movement.hopeless()) brain.failed(action);
+                }
             }
             case FLOWER -> {
                 // Пока он шёл, на этом месте могли поставить другой блок.
-                if (flower == null || !isFlower(level, flower)) break;
+                if (flower == null || !isFlower(level, flower)) {
+                    flower = null;
+                    break;
+                }
                 Vec3 spot = Vec3.atBottomCenterOf(flower);
                 movement.look(spot.add(0, 0.3, 0), 2);
                 if (body.distanceToSqr(spot) < 4) {
@@ -417,6 +517,7 @@ public final class Companion {
                     nextFlowerAllowed = ticks + 20 * 300;
                 } else {
                     movement.go(spot, Movement.Gait.WALK);
+                    if (movement.hopeless()) brain.failed(action);
                 }
             }
             case EAT -> eat();
@@ -432,30 +533,172 @@ public final class Companion {
             case FIGHT -> attack(level, threat, 14);
             case SLAP -> {
                 // Один удар и всё: после него цель снимается.
-                if (target != null && attack(level, target, 20)) decision = new Decision(Goal.IDLE, null);
+                if (target != null && attack(level, target, 20)) decision = new Decision(Action.IDLE, null);
             }
             case DOWNED -> movement.stop();
         }
     }
 
-    /** Прогулка: дошёл до места, постоял, осмотрелся, пошёл дальше. */
-    private void explore(ServerLevel level) {
+    /** Прогулка рядом или разведка: дошёл до места, осмотрелся, выбрал следующее. */
+    private void wander(ServerLevel level, boolean explore, ServerPlayer companion) {
         if (wanderTarget != null) {
             movement.go(wanderTarget, Movement.Gait.WALK);
             movement.glanceAround(level, true);
             boolean there = body.distanceToSqr(wanderTarget) < 3;
-            if (there || movement.hopeless() || ticks > wanderGiveUp) {
+            boolean failed = movement.hopeless() || ticks > wanderGiveUp;
+            if (there || failed) {
                 wanderTarget = null;
                 movement.stop();
-                nextWander = ticks + 40 + body.getRandom().nextInt(90);
+                nextWander = ticks + (explore ? 30 : 60) + body.getRandom().nextInt(60);
+                if (there && !explore) brain.onEvent(Event.world(Event.Type.STROLLED, ""));
             }
         } else {
             movement.glanceAround(level, false);
             if (ticks >= nextWander) {
-                wanderTarget = LandRandomPos.getPos(body, 14, 6);
-                wanderGiveUp = ticks + 240;
+                wanderTarget = explore ? unexploredSpot(companion) : nearbySpot(companion);
+                wanderGiveUp = ticks + (explore ? 360 : 200);
+                if (wanderTarget == null) nextWander = ticks + 20;
             }
         }
+    }
+
+    private Vec3 nearbySpot(ServerPlayer companion) {
+        Vec3 spot = LandRandomPos.getPos(body, 8, 4);
+        return spot != null && withinLeash(spot, companion) ? spot : null;
+    }
+
+    /** Из нескольких случайных точек берёт ту, где бывал реже всего. */
+    private Vec3 unexploredSpot(ServerPlayer companion) {
+        List<Vec3> spots = new ArrayList<>();
+        List<int[]> cells = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            Vec3 spot = LandRandomPos.getPos(body, 20, 7);
+            if (spot == null || !withinLeash(spot, companion)) continue;
+            spots.add(spot);
+            cells.add(new int[]{(int) Math.floor(spot.x), (int) Math.floor(spot.z)});
+        }
+        int best = brain.pickSpot(dimension, cells);
+        if (best < 0) {
+            brain.failed(Action.EXPLORE);
+            return null;
+        }
+        return spots.get(best);
+    }
+
+    private boolean withinLeash(Vec3 spot, ServerPlayer companion) {
+        if (companion == null) return true;
+        double leash = brain.leash(companion.getUUID());
+        return companion.position().distanceToSqr(spot) <= leash * leash;
+    }
+
+    private void observe() {
+        if (interest == null || !interest.isAlive()) return;
+        movement.look(interest, 2);
+        if (body.distanceTo(interest) > 4.5) {
+            movement.go(interest.position(), Movement.Gait.WALK);
+            if (movement.hopeless()) {
+                observed.put(interest.getUUID(), ticks);
+                brain.failed(Action.OBSERVE);
+            }
+            return;
+        }
+        movement.stop();
+        if (++observeTicks >= 60) {
+            observeTicks = 0;
+            observed.put(interest.getUUID(), ticks);
+            brain.onEvent(Event.world(Event.Type.OBSERVED, path(interest)));
+            interest = null;
+        }
+    }
+
+    /** Показывает пальцем на моба, которого игрок не видит. */
+    private void warn(ServerPlayer target) {
+        LivingEntity mob = target == null ? null : lurkers.get(target.getUUID());
+        if (warned) return;
+        if (mob == null) {
+            brain.failed(Action.WARN);
+            return;
+        }
+        warned = true;
+        movement.stop();
+        movement.look(mob, 40);
+        body.play(Gesture.POINT);
+        event(Event.Type.WARNED, target, path(mob));
+    }
+
+    /** true, когда игрок на расстоянии вытянутой руки. */
+    private boolean reach(ServerPlayer target, Action action) {
+        if (target == null) {
+            brain.failed(action);
+            return false;
+        }
+        movement.look(target, 2);
+        if (body.distanceTo(target) <= 2.5) {
+            movement.stop();
+            return true;
+        }
+        movement.go(target.position(), Movement.Gait.SPRINT);
+        if (movement.hopeless()) brain.failed(action);
+        return false;
+    }
+
+    private void shareFood(ServerLevel level, ServerPlayer target) {
+        if (!reach(target, Action.SHARE_FOOD)) return;
+        int i = foodIndex();
+        if (i < 0) {
+            brain.failed(Action.SHARE_FOOD);
+            return;
+        }
+        give(level, target, backpack.get(i).split(1));
+        if (backpack.get(i).isEmpty()) backpack.remove(i);
+        body.swingForAttack(InteractionHand.MAIN_HAND);
+        event(Event.Type.HELPED_FOOD, target, "");
+        decision = new Decision(Action.IDLE, null);
+    }
+
+    private void deliver(ServerLevel level, ServerPlayer target) {
+        if (!reach(target, Action.DELIVER)) return;
+        if (loot.isEmpty()) {
+            brain.failed(Action.DELIVER);
+            return;
+        }
+        for (ItemStack stack : new ArrayList<>(backpack)) {
+            if (!loot.contains(stack)) continue;
+            backpack.removeIf(kept -> kept == stack);
+            give(level, target, stack);
+        }
+        loot.clear();
+        body.swingForAttack(InteractionHand.MAIN_HAND);
+        event(Event.Type.HELPED_DELIVER, target, "");
+        decision = new Decision(Action.IDLE, null);
+    }
+
+    /** Кладёт предмет игроку в инвентарь, а что не влезло — к его ногам. */
+    private static void give(ServerLevel level, ServerPlayer player, ItemStack stack) {
+        player.getInventory().add(stack);
+        if (!stack.isEmpty()) player.spawnAtLocation(level, stack);
+    }
+
+    private static boolean canPlaceTorch(ServerLevel level, BlockPos pos) {
+        return level.getBlockState(pos).isAir() && Blocks.TORCH.defaultBlockState().canSurvive(level, pos);
+    }
+
+    private void placeTorch(ServerLevel level, ServerPlayer target) {
+        movement.stop();
+        BlockPos pos = body.blockPosition();
+        int i = torchIndex();
+        if (i < 0 || !canPlaceTorch(level, pos)) {
+            brain.failed(Action.TORCH);
+            return;
+        }
+        movement.look(Vec3.atBottomCenterOf(pos), 10);
+        body.swingForAttack(InteractionHand.MAIN_HAND);
+        level.setBlockAndUpdate(pos, Blocks.TORCH.defaultBlockState());
+        backpack.get(i).shrink(1);
+        if (backpack.get(i).isEmpty()) backpack.remove(i);
+        if (target != null) event(Event.Type.HELPED_TORCH, target, "");
+        else brain.onEvent(Event.world(Event.Type.HELPED_TORCH, ""));
+        decision = new Decision(Action.IDLE, null);
     }
 
     private boolean attack(ServerLevel level, LivingEntity enemy, int cooldown) {
@@ -495,7 +738,9 @@ public final class Companion {
 
     private void pickUp(ItemEntity item) {
         if (item.hasPickUpDelay() || backpack.size() >= BACKPACK_SIZE) return;
-        backpack.add(item.getItem().copy());
+        ItemStack picked = item.getItem().copy();
+        backpack.add(picked);
+        if (!isWeapon(picked) && !isGoodFood(picked) && !path(picked).equals("torch")) loot.add(picked);
         item.discard();
         wantedItem = null;
         equipWeapon();
@@ -512,6 +757,13 @@ public final class Companion {
     private int foodIndex() {
         for (int i = 0; i < backpack.size(); i++) {
             if (isGoodFood(backpack.get(i))) return i;
+        }
+        return -1;
+    }
+
+    private int torchIndex() {
+        for (int i = 0; i < backpack.size(); i++) {
+            if (path(backpack.get(i)).equals("torch")) return i;
         }
         return -1;
     }
@@ -552,6 +804,7 @@ public final class Companion {
         ServerLevel level = (ServerLevel) at.level();
         for (ItemStack stack : backpack) at.spawnAtLocation(level, stack);
         backpack.clear();
+        loot.clear();
         equipWeapon();
     }
 
@@ -581,11 +834,13 @@ public final class Companion {
             Event.Type type = isWeapon(held) ? Event.Type.GIFT_WEAPON
                     : isGoodFood(held) ? Event.Type.GIFT_FOOD
                     : FLOWERS.contains(item) || item.equals("diamond") || item.equals("emerald")
-                    || item.equals("gold_ingot") || item.equals("cake") ? Event.Type.GIFT : null;
+                    || item.equals("gold_ingot") || item.equals("cake") || item.equals("torch") ? Event.Type.GIFT : null;
             if (type == null || backpack.size() >= BACKPACK_SIZE) return;
-            ItemStack one = held.copyWithCount(1);
-            if (!player.hasInfiniteMaterials()) held.shrink(1);
-            backpack.add(type == Event.Type.GIFT_WEAPON ? 0 : backpack.size(), one);
+            // Факелы берёт всей пачкой, остальное по одному.
+            int count = item.equals("torch") ? held.getCount() : 1;
+            ItemStack taken = held.copyWithCount(count);
+            if (!player.hasInfiniteMaterials()) held.shrink(count);
+            backpack.add(type == Event.Type.GIFT_WEAPON ? 0 : backpack.size(), taken);
             equipWeapon();
             event(type, player, item);
         }
@@ -605,9 +860,12 @@ public final class Companion {
         if (body == null) return;
         if (entity == body && !brain.downed() && source.getEntity() instanceof ServerPlayer attacker) {
             event(Event.Type.HIT_ME, attacker, "");
-        } else if (entity instanceof ServerPlayer player && near(player, 24)
-                && player.getHealth() < player.getMaxHealth() * 0.35f) {
-            event(Event.Type.PLAYER_HURT, player, source.getMsgId());
+        } else if (entity instanceof ServerPlayer player && near(player, 24)) {
+            if (player.getHealth() < player.getMaxHealth() * 0.35f) {
+                event(Event.Type.PLAYER_HURT, player, source.getMsgId());
+            } else if (source.getEntity() instanceof Enemy) {
+                event(Event.Type.PLAYER_ATTACKED, player, "");
+            }
         }
     }
 
@@ -638,9 +896,15 @@ public final class Companion {
             if (source.getEntity() == body) {
                 brain.onEvent(Event.world(Event.Type.I_KILLED_MOB, path(entity)));
                 body.play(Gesture.CHEER);
+                for (Map.Entry<UUID, LivingEntity> defended : attackers.entrySet()) {
+                    ServerPlayer player = server.getPlayerList().getPlayer(defended.getKey());
+                    if (defended.getValue() == entity && player != null) {
+                        event(Event.Type.HELPED_DEFEND, player, path(entity));
+                    }
+                }
             } else if (source.getEntity() instanceof ServerPlayer player && near(player, 24)) {
                 boolean saved = entity.distanceTo(body) < 7
-                        && (decision.goal() == Goal.FLEE || decision.goal() == Goal.FIGHT || brain.downed());
+                        && (decision.action() == Action.FLEE || decision.action() == Action.FIGHT || brain.downed());
                 event(saved ? Event.Type.DEFENDED_ME : Event.Type.PLAYER_KILLED_MOB, player, path(entity));
             }
         }
@@ -688,8 +952,8 @@ public final class Companion {
         String line = brain.pollSpeech();
         if (line == null) return;
         // Говоря, поворачивается к ближайшему игроку (если не занят дракой или бегством).
-        Goal goal = decision.goal();
-        if (!brain.downed() && goal != Goal.FIGHT && goal != Goal.FLEE) {
+        Action action = decision.action();
+        if (!brain.downed() && action.state != State.SURVIVAL && action != Action.WARN && action != Action.DEFEND) {
             ServerPlayer listener = null;
             for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
                 if (body.distanceTo(player) < 12 && (listener == null

@@ -33,6 +33,12 @@ public final class BrainStore {
             p.setProperty(k + "lastSeen", Long.toString(r.lastSeen));
             r.counts.forEach((type, n) -> p.setProperty(k + "count." + type, Integer.toString(n)));
         }
+        p.setProperty("energy", Double.toString(b.energy));
+        p.setProperty("goal.next", Long.toString(b.goals.nextAt));
+        if (b.goals.aim != null) {
+            p.setProperty("goal", b.goals.aim.name() + "," + b.goals.progress + "," + b.goals.deadline);
+        }
+        b.map.cells.forEach((cell, n) -> p.setProperty("map." + cell, Integer.toString(n)));
         int i = 0;
         for (Memory.Episode e : b.memory.all()) {
             p.setProperty("memory." + i++, String.join("\t", Long.toString(e.time()), e.type().name(),
@@ -72,7 +78,17 @@ public final class BrainStore {
         for (Emotion e : Emotion.values()) {
             b.emotions.put(e, Double.parseDouble(p.getProperty("emotion." + e, Double.toString(e.rest))));
         }
+        b.energy = Double.parseDouble(p.getProperty("energy", "100"));
+        b.goals.nextAt = Long.parseLong(p.getProperty("goal.next", Long.toString(b.clock + 20 * 30)));
+        String goal = p.getProperty("goal");
+        if (goal != null) {
+            String[] g = goal.split(",");
+            b.goals.aim = GoalSystem.Aim.valueOf(g[0]);
+            b.goals.progress = Integer.parseInt(g[1]);
+            b.goals.deadline = Long.parseLong(g[2]);
+        }
         for (String key : p.stringPropertyNames()) {
+            if (key.startsWith("map.")) b.map.cells.put(key.substring(4), Integer.parseInt(p.getProperty(key)));
             if (!key.startsWith("player.")) continue;
             String[] parts = key.split("\\.");
             Relationship r = b.relation(UUID.fromString(parts[1]), null);

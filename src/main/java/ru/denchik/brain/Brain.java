@@ -1,6 +1,6 @@
 package ru.denchik.brain;
 
-import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -9,7 +9,8 @@ import java.util.Random;
 import java.util.UUID;
 
 /**
- * Скриптовый мозг Дэнчика: эмоции, характер, память, отношения и выбор цели по «полезности».
+ * Скриптовый мозг Дэнчика. Связывает эмоции, характер, память и отношения с четырьмя системами:
+ * приоритеты событий, цели (GoalSystem), оценка действий (UtilityAI) и конечный автомат (StateMachine).
  * Не зависит от Minecraft. Время измеряется в игровых тиках (20 в секунду).
  */
 public final class Brain {
@@ -27,10 +28,21 @@ public final class Brain {
 
     private final Random random;
     private final Lines lines;
-    private final ArrayDeque<String> speech = new ArrayDeque<>();
+    private final List<Remark> speech = new ArrayList<>();
     private final Map<String, Long> saidAt = new LinkedHashMap<>();
-    private Goal goal = Goal.IDLE;
-    private long goalSince = 0;
+    final StateMachine states = new StateMachine();
+    final GoalSystem goals = new GoalSystem();
+    final ExplorationMap map = new ExplorationMap();
+    /** Бодрость 0..100: тратится на беготню, восстанавливается отдыхом. */
+    double energy = 100;
+    private final Map<Action, Long> blockedUntil = new EnumMap<>(Action.class);
+    private final Map<UUID, Long> lastMoved = new LinkedHashMap<>();
+    private boolean interrupted;
+    private long whimUntil = 0;
+    private long nextWhim = -1;
+
+    private record Remark(String text, Priority priority, long expires) {
+    }
     private long lastSpeech = -10000;
     private long lastChatter = 0;
     private long lastSlap = -SLAP_COOLDOWN;
@@ -71,8 +83,78 @@ public final class Brain {
         return mode;
     }
 
-    public Goal goal() {
-        return goal;
+    public Action action() {
+        return states.action();
+    }
+
+    public State state() {
+        return states.state();
+    }
+
+    StateMachine states() {
+        return states;
+    }
+
+    public GoalSystem goals() {
+        return goals;
+    }
+
+    public double energy() {
+        return energy;
+    }
+
+    Random random() {
+        return random;
+    }
+
+    UUID grudge() {
+        return grudge;
+    }
+
+    boolean slapReady() {
+        return clock - lastSlap >= SLAP_COOLDOWN;
+    }
+
+    boolean blocked(Action action) {
+        return clock < blockedUntil.getOrDefault(action, Long.MIN_VALUE);
+    }
+
+    private void block(Action action, long ticks) {
+        blockedUntil.put(action, clock + ticks);
+        states.release(action);
+    }
+
+    /** Действие не получилось (некуда идти, нечего дать): на время забыть о нём. */
+    public void failed(Action action) {
+        block(action, 20 * 20);
+    }
+
+    /** true после важного события: подумать нужно немедленно. */
+    public boolean needsRethink() {
+        return interrupted;
+    }
+
+    /** Игрок давно стоит на месте. */
+    public boolean playerIdle(UUID id) {
+        return clock - lastMoved.getOrDefault(id, clock) >= 20 * 6;
+    }
+
+    /** Насколько далеко Дэнчик позволяет себе отойти от игрока. */
+    public double leash(UUID id) {
+        if (mode == Mode.FREE) return 40;
+        return playerIdle(id) || clock < whimUntil ? 20 : 7;
+    }
+
+    /** Может ли заняться своими делами. */
+    boolean freeToRoam(Snapshot.Seen c) {
+        if (mode == Mode.STAY) return false;
+        if (c == null || mode == Mode.FREE) return true;
+        return (playerIdle(c.id) || clock < whimUntil) && c.distance <= leash(c.id);
+    }
+
+    /** Выбирает из точек {x, z} ту, где Дэнчик бывал реже всего. */
+    public int pickSpot(String dimension, List<int[]> candidates) {
+        return map.pick(dimension, candidates, random);
     }
 
     public UUID leader() {
@@ -89,20 +171,28 @@ public final class Brain {
 
     /** Игрок переключает режим. Тот, кому Дэнчик не доверяет, командовать не может. */
     public boolean cycleMode(UUID id, String name) {
+        interrupted = true;
         Relationship r = relation(id, name);
         if (r.level() == Relationship.Level.ENEMY) {
-            say("refuse", name, "");
+            say("refuse", name, "", Priority.IMPORTANT);
             return false;
         }
         mode = mode.next();
         leader = id;
-        say("mode." + mode.name().toLowerCase(), name, "");
+        say("mode." + mode.name().toLowerCase(), name, "", Priority.IMPORTANT);
         return true;
     }
 
-    /** Следующая готовая реплика для показа или null. */
+    /** Следующая реплика: сначала самые важные; устаревшие выбрасываются. null, если говорить нечего. */
     public String pollSpeech() {
-        return speech.poll();
+        speech.removeIf(r -> clock > r.expires());
+        Remark best = null;
+        for (Remark r : speech) {
+            if (best == null || r.priority().compareTo(best.priority()) > 0) best = r;
+        }
+        if (best == null) return null;
+        speech.remove(best);
+        return best.text();
     }
 
     // ------------------------------------------------------------------ события
@@ -118,7 +208,7 @@ public final class Brain {
         double fade = 1.0 / (1.0 + repeats * 0.15);
         int importance = 2;
         String key = event.type().name().toLowerCase();
-        boolean urgent = false;
+        Priority priority = event.type().priority();
 
         switch (event.type()) {
             case JOIN -> {
@@ -128,7 +218,6 @@ public final class Brain {
                 feel(Emotion.CURIOSITY, known ? 0 : 25);
                 if (leader == null) leader = event.player();
                 importance = known ? 1 : 7;
-                urgent = true;
             }
             case PET -> {
                 if (r == null) return;
@@ -142,7 +231,6 @@ public final class Brain {
                     feel(Emotion.BOREDOM, -15);
                     if (r.level() == Relationship.Level.FRIEND) key = "pet.friend";
                 }
-                urgent = true;
             }
             case GIFT, GIFT_FOOD, GIFT_WEAPON -> {
                 if (r == null) return;
@@ -152,7 +240,6 @@ public final class Brain {
                 feel(Emotion.ANGER, -20);
                 personality.shift(0, 0.005, -0.005);
                 importance = 6;
-                urgent = true;
             }
             case HIT_ME -> {
                 if (r == null) return;
@@ -164,25 +251,22 @@ public final class Brain {
                 grudge = event.player();
                 importance = 7;
                 key = r.affinity > 30 ? "hit_me.friend" : "hit_me";
-                urgent = true;
             }
             case KNOCKED_OUT -> {
                 downed = true;
-                goal = Goal.DOWNED;
+                states.force(Action.DOWNED, clock);
                 if (r != null) r.change(-15, -15);
                 feel(Emotion.FEAR, 30);
                 personality.shift(-0.03, 0, 0.01);
                 importance = 9;
-                urgent = true;
             }
             case WOKEN -> {
                 downed = false;
-                goal = Goal.IDLE;
+                states.force(Action.IDLE, clock);
                 if (r != null) r.change(5, 6);
                 feel(Emotion.ANGER, 10);
                 feel(Emotion.FEAR, -30);
                 importance = 6;
-                urgent = true;
             }
             case PLAYER_DIED -> {
                 feel(Emotion.SADNESS, r == null ? 5 : Math.max(0, r.affinity) * 0.5);
@@ -194,7 +278,6 @@ public final class Brain {
                 }
                 if (event.player() != null && event.player().equals(grudge)) grudge = null;
                 importance = 8;
-                urgent = true;
             }
             case PLAYER_HURT -> {
                 if (r == null || r.affinity < 0 || !ready("player_hurt", 20 * 45)) return;
@@ -211,7 +294,6 @@ public final class Brain {
                 feel(Emotion.FEAR, -25);
                 feel(Emotion.JOY, 15);
                 importance = 8;
-                urgent = true;
             }
             case I_KILLED_MOB -> {
                 feel(Emotion.JOY, 10);
@@ -226,6 +308,8 @@ public final class Brain {
                 if (importance == 6) key = "player_mined_ore.rare";
             }
             case PICKED_ITEM, PICKED_FLOWER -> {
+                progress(event.type() == Event.Type.PICKED_ITEM
+                        ? GoalSystem.Aim.GATHER : GoalSystem.Aim.BOUQUET, 1);
                 feel(Emotion.JOY, 4);
                 feel(Emotion.BOREDOM, -15);
                 importance = 1;
@@ -247,21 +331,61 @@ public final class Brain {
                 feel(Emotion.FEAR, event.detail().equals("overworld") ? -10 : 20);
                 importance = 7;
                 if (lines.has("new_dimension." + event.detail())) key = "new_dimension." + event.detail();
-                urgent = true;
             }
             case CREEPER_NEAR -> {
                 feel(Emotion.FEAR, 35);
                 if (!ready("creeper", 20 * 20)) return;
-                urgent = true;
             }
             case MODE_CHANGED -> {
                 return;
             }
+            case PLAYER_ATTACKED -> {
+                if (r == null || r.affinity < -15 || !ready("attacked", 20 * 15)) return;
+                feel(Emotion.ANGER, 6);
+            }
+            case DISCOVERED -> {
+                feel(Emotion.CURIOSITY, 6);
+                feel(Emotion.BOREDOM, -6);
+                importance = 1;
+                // Новые участки засчитываются, только когда он сам пошёл исследовать.
+                if (states.action() == Action.EXPLORE) progress(GoalSystem.Aim.EXPLORE_AREA, 1);
+                if (states.action() != Action.EXPLORE || !ready("discovered", 20 * 90)) return;
+            }
+            case STROLLED -> {
+                feel(Emotion.BOREDOM, -12);
+                progress(GoalSystem.Aim.STROLL, 1);
+                block(Action.WALK, 20 * 8);
+                return;
+            }
+            case OBSERVED -> {
+                feel(Emotion.CURIOSITY, -10);
+                feel(Emotion.BOREDOM, -15);
+                feel(Emotion.JOY, 5);
+                progress(GoalSystem.Aim.SIGHTSEE, 1);
+                block(Action.OBSERVE, 20 * 30);
+                importance = 2;
+                if (lines.has("observed." + event.detail())) key = "observed." + event.detail();
+            }
+            case WARNED -> block(Action.WARN, 20 * 20);
+            case HELPED_FOOD, HELPED_TORCH, HELPED_DELIVER, HELPED_DEFEND -> {
+                if (r != null) r.change(1.5 * fade, 3 * fade);
+                feel(Emotion.JOY, 8);
+                feel(Emotion.BOREDOM, -20);
+                personality.shift(0, 0.004, -0.003);
+                importance = 4;
+                progress(GoalSystem.Aim.BE_USEFUL, 1);
+                if (event.type() == Event.Type.HELPED_FOOD) block(Action.SHARE_FOOD, 20 * 90);
+                if (event.type() == Event.Type.HELPED_TORCH) {
+                    block(Action.TORCH, 20 * 15);
+                    if (!ready("torch", 20 * 90)) return;
+                }
+                if (event.type() == Event.Type.HELPED_DELIVER) block(Action.DELIVER, 20 * 180);
+            }
         }
+        if (priority.compareTo(Priority.IMPORTANT) >= 0) interrupted = true;
         memory.add(new Memory.Episode(clock, event.type(), event.player(),
                 event.name(), event.detail(), importance));
-        if (urgent) sayNow(key, event.name(), event.detail());
-        else say(key, event.name(), event.detail());
+        say(key, event.name(), event.detail(), priority);
         if (r != null) r.lastSeen = clock;
     }
 
@@ -272,116 +396,111 @@ public final class Brain {
         return true;
     }
 
-    private void say(String key, String name, String detail) {
-        if (clock - lastSpeech >= SPEECH_GAP) sayNow(key, name, detail);
+    private void progress(GoalSystem.Aim aim, int amount) {
+        if (goals.advance(aim, amount, clock)) {
+            feel(Emotion.JOY, 15);
+            feel(Emotion.BOREDOM, -25);
+            say("aim.done." + aim.name().toLowerCase(), "", "", Priority.NORMAL);
+        }
     }
 
-    private void sayNow(String key, String name, String detail) {
+    /** Мелкие реплики соблюдают паузу и молчат во время опасности; важные проходят всегда. */
+    private void say(String key, String name, String detail, Priority priority) {
+        if (priority.compareTo(Priority.IMPORTANT) < 0
+                && (clock - lastSpeech < SPEECH_GAP || states.state() == State.SURVIVAL)) return;
         String line = lines.pick(key, random);
         if (line == null) return;
-        if (speech.size() >= 2) speech.poll();
-        speech.add(line.replace("{name}", name == null || name.isEmpty() ? "эй" : name)
-                .replace("{detail}", detail == null ? "" : detail));
+        if (speech.size() >= 2) {
+            Remark weakest = speech.get(0);
+            for (Remark r : speech) {
+                if (r.priority().compareTo(weakest.priority()) < 0) weakest = r;
+            }
+            if (weakest.priority().compareTo(priority) > 0) return;
+            speech.remove(weakest);
+        }
+        String text = line.replace("{name}", name == null || name.isEmpty() ? "эй" : name)
+                .replace("{detail}", detail == null ? "" : detail);
+        speech.add(new Remark(text, priority, clock + 20 * 10));
         lastSpeech = clock;
     }
 
     // ------------------------------------------------------------------ размышление
 
-    /** Вызывается несколько раз в секунду: обновляет эмоции и выбирает цель. */
+    /** Вызывается несколько раз в секунду: нужды, цели, оценка вариантов и переход между состояниями. */
     public Decision think(Snapshot s) {
-        long dt = lastThink < 0 ? 10 : Math.max(0, s.time() - lastThink);
-        lastThink = s.time();
-        clock = s.time();
+        long dt = lastThink < 0 ? 10 : Math.max(0, s.time - lastThink);
+        lastThink = s.time;
+        clock = s.time;
         decay(dt);
-        for (Snapshot.Seen p : s.players()) {
-            Relationship r = relation(p.id(), p.name());
-            if (p.distance() < 12) {
+        updateEnergy(dt);
+        for (Snapshot.Seen p : s.players) {
+            Relationship r = relation(p.id, p.name);
+            if (p.moving || !lastMoved.containsKey(p.id)) lastMoved.put(p.id, clock);
+            if (p.distance < 12) {
                 // Обиды потихоньку проходят, а соседство сближает до уровня «приятель».
                 if (r.affinity < 25) r.change(dt / 24000.0 * 4 * (0.5 + personality.sociability), 0);
                 r.lastSeen = clock;
                 feel(Emotion.BOREDOM, -dt * 0.004);
             }
         }
-        if (downed) return new Decision(Goal.DOWNED, null);
+        if (downed) {
+            states.force(Action.DOWNED, clock);
+            interrupted = false;
+            return new Decision(Action.DOWNED, null);
+        }
+
+        // Иногда ему просто взбредает в голову отойти по своим делам.
+        if (nextWhim < 0) nextWhim = clock + 20 * 120;
+        if (clock >= nextWhim) {
+            nextWhim = clock + 20 * (150 + random.nextInt(200));
+            if (mode == Mode.FOLLOW && s.threatDistance < 0 && !s.dark) {
+                whimUntil = clock + 20 * 25;
+                say("whim", "", "", Priority.NORMAL);
+            }
+        }
+        if (s.threatDistance >= 0) whimUntil = 0;
+
+        if (map.visit(s.dimension, s.x, s.z)) onEvent(Event.world(Event.Type.DISCOVERED, ""));
+        goals.expire(clock);
+        GoalSystem.Aim fresh = goals.choose(this, clock);
+        if (fresh != null) say("aim.start." + fresh.name().toLowerCase(), "", "", Priority.NORMAL);
+        if (states.action() == Action.REST) progress(GoalSystem.Aim.TAKE_BREAK, (int) dt);
 
         UUID target = chooseCompanion(s);
         Snapshot.Seen companion = target == null ? null : s.player(target);
-        Map<Goal, Double> score = new EnumMap<>(Goal.class);
-        score.put(Goal.IDLE, 10.0);
-
-        boolean threat = s.threatDistance() >= 0;
-        if (threat) {
-            double danger = Math.max(0, 16 - s.threatDistance()) * 6;
-            boolean creeper = s.threatName().equals("creeper");
-            boolean brave = s.armed() && !creeper && s.health() > 0.35
-                    && personality.courage + feeling(Emotion.ANGER) / 200 > 0.3;
-            if (brave && s.threatDistance() < 10) score.put(Goal.FIGHT, 60 + danger);
-            else if (creeper || !s.armed() || s.health() <= 0.35 || s.threatDistance() < 6) {
-                score.put(Goal.FLEE, 40 + danger + (1 - s.health()) * 40);
-                feel(Emotion.FEAR, dt * 0.15 * (1 - personality.courage));
-            }
-        }
-        if (s.hasFood() && s.health() < 0.75) score.put(Goal.EAT, 45 + (1 - s.health()) * 60);
-
-        if (mode == Mode.STAY) score.put(Goal.STAY, 75.0);
-
-        if (companion != null) {
-            double d = companion.distance();
-            if (mode == Mode.FOLLOW && d > 5) score.put(Goal.FOLLOW, 35 + Math.min(55, d * 2.5));
-            if (mode == Mode.FREE && d > 8 && relation(target, "").affinity > 30) {
-                score.put(Goal.APPROACH, 15 + personality.sociability * 30);
-            }
-            if (d < 7) score.put(Goal.WATCH, 8 + personality.sociability * 18 + feeling(Emotion.JOY) * 0.1);
-        }
-        if (mode != Mode.STAY) {
-            boolean close = mode == Mode.FREE || companion == null || companion.distance() < 10;
-            if (close) {
-                score.put(Goal.EXPLORE, 8 + personality.curiosity * 15
-                        + feeling(Emotion.BOREDOM) * 0.35 + (mode == Mode.FREE ? 12 : 0));
-                if (s.itemDistance() >= 0) score.put(Goal.COLLECT, 42 - s.itemDistance() * 1.5);
-                if (s.flowerDistance() >= 0 && !s.dark()) {
-                    score.put(Goal.FLOWER, 8 + feeling(Emotion.BOREDOM) * 0.25 + feeling(Emotion.JOY) * 0.15);
-                }
-            }
-            if (s.dark() && !threat) score.put(Goal.REST, mode == Mode.FREE ? 35.0 : 25.0);
+        if (s.threatDistance >= 0 && !s.armed) {
+            feel(Emotion.FEAR, dt * 0.15 * (1 - personality.courage));
         }
 
-        // Редкая «воспитательная мера» против того, кто совсем достал.
-        if (grudge != null && clock - lastSlap >= SLAP_COOLDOWN) {
-            Snapshot.Seen g = s.player(grudge);
-            if (g != null && g.distance() < 6 && g.health() > 0.5
-                    && feeling(Emotion.ANGER) > 80 && relation(grudge, g.name()).affinity < -30
-                    && random.nextDouble() < 0.05) {
-                score.put(Goal.SLAP, 200.0);
-                target = grudge;
-            }
-        }
-
-        // Инерция: текущая цель получает бонус, чтобы Дэнчик не дёргался.
-        if (score.containsKey(goal) && goal != Goal.SLAP) {
-            score.merge(goal, clock - goalSince < 100 ? 14.0 : 5.0, Double::sum);
-        }
-        Goal best = Goal.IDLE;
-        double bestScore = -1;
-        for (Map.Entry<Goal, Double> e : score.entrySet()) {
-            double value = e.getValue() + random.nextDouble() * 3;
-            if (value > bestScore) {
-                best = e.getKey();
-                bestScore = value;
-            }
-        }
-        if (best != goal) {
-            goal = best;
-            goalSince = clock;
-            if (best == Goal.SLAP) {
-                lastSlap = clock;
-                sayNow("slap", relation(target, "").name, "");
-            } else if (ready("goal." + best, 20 * 90)) {
-                say("goal." + best.name().toLowerCase(), companion == null ? "" : companion.name(), s.threatName());
-            }
-        }
+        Action before = states.action();
+        Option choice = states.choose(UtilityAI.evaluate(this, s, companion), clock, interrupted, random);
+        interrupted = false;
+        if (choice.action() != before) announce(choice, companion, s);
         chatter(s, companion);
-        return new Decision(goal, target);
+        return new Decision(choice.action(), choice.player() != null ? choice.player() : target);
+    }
+
+    private void announce(Option choice, Snapshot.Seen companion, Snapshot s) {
+        Snapshot.Seen who = choice.player() == null ? companion : s.player(choice.player());
+        String name = who == null ? "" : who.name;
+        if (choice.action() == Action.SLAP) {
+            lastSlap = clock;
+            say("slap", name, "", Priority.URGENT);
+        } else if (ready("do." + choice.action(), 20 * 90)) {
+            say("do." + choice.action().name().toLowerCase(), name, s.threatName, choice.priority());
+        }
+    }
+
+    private void updateEnergy(long dt) {
+        double rate = switch (states.state()) {
+            case RESTING -> 0.08;
+            case DOWNED -> 0.02;
+            case SURVIVAL, HELPING -> -0.012;
+            case ACTIVITY -> -0.009;
+            case COMPANION -> states.action() == Action.FOLLOW ? -0.007 : -0.002;
+            case IDLE -> -0.001;
+        };
+        energy = Relationship.clamp(energy + rate * dt, 0, 100);
     }
 
     private void decay(long dt) {
@@ -399,10 +518,10 @@ public final class Brain {
         if (leader != null && s.player(leader) != null) return leader;
         UUID best = null;
         double bestScore = -Double.MAX_VALUE;
-        for (Snapshot.Seen p : s.players()) {
-            double value = relation(p.id(), p.name()).affinity - p.distance() * 0.5;
+        for (Snapshot.Seen p : s.players) {
+            double value = relation(p.id, p.name).affinity - p.distance * 0.5;
             if (value > bestScore) {
-                best = p.id();
+                best = p.id;
                 bestScore = value;
             }
         }
@@ -410,30 +529,31 @@ public final class Brain {
     }
 
     private void chatter(Snapshot s, Snapshot.Seen companion) {
-        if (companion == null || companion.distance() > 12 || s.threatDistance() >= 0) return;
+        if (companion == null || companion.distance > 12 || s.threatDistance >= 0) return;
         if (clock - lastChatter < CHATTER_GAP || clock - lastSpeech < CHATTER_GAP / 2) return;
         lastChatter = clock + random.nextInt(20 * 45);
-        Relationship r = relation(companion.id(), companion.name());
+        Relationship r = relation(companion.id, companion.name);
         int roll = random.nextInt(5);
         if (roll == 0) {
-            List<Memory.Episode> old = memory.memorable(companion.id(), clock - 20 * 180);
+            List<Memory.Episode> old = memory.memorable(companion.id, clock - 20 * 180);
             if (!old.isEmpty()) {
                 Memory.Episode e = old.get(random.nextInt(old.size()));
-                say("recall." + e.type().name().toLowerCase(), companion.name(), e.detail());
+                say("recall." + e.type().name().toLowerCase(), companion.name, e.detail(), Priority.AMBIENT);
                 return;
             }
         }
-        if (roll == 1 && companion.health() < 0.35) say("see.low_health", companion.name(), "");
-        else if (roll == 1 && lines.has("see.holding." + companion.holding())) {
-            say("see.holding." + companion.holding(), companion.name(), "");
-        } else if (roll == 2) say("idle.opinion." + r.level().name().toLowerCase(), companion.name(), "");
-        else if (roll == 3) say(s.raining() ? "idle.rain" : s.dark() ? "idle.night" : "idle.day", companion.name(), "");
+        String key;
+        if (roll == 1 && companion.health < 0.35) key = "see.low_health";
+        else if (roll == 1 && lines.has("see.holding." + companion.holding)) key = "see.holding." + companion.holding;
+        else if (roll == 2) key = "idle.opinion." + r.level().name().toLowerCase();
+        else if (roll == 3) key = s.raining ? "idle.rain" : s.dark ? "idle.night" : "idle.day";
         else {
             Emotion top = Emotion.BOREDOM;
             for (Emotion e : Emotion.values()) {
                 if (feeling(e) - e.rest > feeling(top) - top.rest) top = e;
             }
-            say("idle.mood." + top.name().toLowerCase(), companion.name(), "");
+            key = "idle.mood." + top.name().toLowerCase();
         }
+        say(key, companion.name, "", Priority.AMBIENT);
     }
 }

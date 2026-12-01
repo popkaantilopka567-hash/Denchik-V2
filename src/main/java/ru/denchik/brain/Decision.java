@@ -2,6 +2,6 @@ package ru.denchik.brain;
 
 import java.util.UUID;
 
-/** Решение мозга: цель и (если нужен) игрок, на которого она направлена. */
-public record Decision(Goal goal, UUID player) {
+/** Решение мозга: действие и (если нужен) игрок, на которого оно направлено. */
+public record Decision(Action action, UUID player) {
 }

@@ -7,7 +7,21 @@ public record Event(Type type, UUID player, String name, String detail) {
     public enum Type {
         JOIN, PET, GIFT, GIFT_FOOD, GIFT_WEAPON, HIT_ME, KNOCKED_OUT, WOKEN, PLAYER_DIED, PLAYER_HURT,
         PLAYER_KILLED_MOB, I_KILLED_MOB, PLAYER_MINED_ORE, DEFENDED_ME, MODE_CHANGED, PICKED_ITEM, PICKED_FLOWER, ATE,
-        NIGHTFALL, SUNRISE, RAIN_START, THUNDER, NEW_DIMENSION, CREEPER_NEAR
+        NIGHTFALL, SUNRISE, RAIN_START, THUNDER, NEW_DIMENSION, CREEPER_NEAR,
+        PLAYER_ATTACKED, DISCOVERED, STROLLED, OBSERVED, WARNED, HELPED_FOOD, HELPED_TORCH, HELPED_DELIVER,
+        HELPED_DEFEND;
+
+        /** Важность события: от неё зависят очередь реплик и прерывание текущих дел. */
+        public Priority priority() {
+            return switch (this) {
+                case KNOCKED_OUT, WOKEN, CREEPER_NEAR -> Priority.CRITICAL;
+                case HIT_ME, PLAYER_ATTACKED, PLAYER_DIED, WARNED -> Priority.URGENT;
+                case JOIN, PET, GIFT, GIFT_FOOD, GIFT_WEAPON, DEFENDED_ME, PLAYER_HURT, NEW_DIMENSION, THUNDER,
+                        HELPED_FOOD, HELPED_DELIVER, HELPED_DEFEND, MODE_CHANGED -> Priority.IMPORTANT;
+                case PLAYER_KILLED_MOB, I_KILLED_MOB, PLAYER_MINED_ORE, HELPED_TORCH -> Priority.NORMAL;
+                default -> Priority.AMBIENT;
+            };
+        }
     }
 
     public static Event world(Type type, String detail) {

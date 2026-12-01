@@ -106,6 +106,10 @@ public class DenchikModel extends PlayerModel {
                 arm(leftArm, w, -0.45f, 0, -0.75f);
                 head.zRot += 0.22f * w;
             }
+            case POINT -> {
+                // Тычет рукой туда, куда смотрит.
+                arm(rightArm, w, -1.55f + head.xRot, head.yRot, 0);
+            }
             case SCRATCH -> {
                 arm(rightArm, w, -2.75f + sin(t * 1.6f) * 0.12f, -0.15f, 0.45f);
                 head.zRot -= 0.15f * w;
