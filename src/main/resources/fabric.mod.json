@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "denchik",
+  "version": "${version}",
+  "name": "Дэнчик",
+  "description": "Дэнчик не понятно вообще кто, но вроде вам помогает.",
+  "icon": "assets/denchik/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["ru.denchik.DenchikMod"],
+    "client": ["ru.denchik.client.DenchikClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

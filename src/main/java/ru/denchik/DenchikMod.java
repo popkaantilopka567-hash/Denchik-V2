@@ -1,0 +1,85 @@
+package ru.denchik;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class DenchikMod implements ModInitializer {
+    public static final String ID = "denchik";
+    public static final Logger LOG = LoggerFactory.getLogger(ID);
+    public static EntityType<DenchikEntity> DENCHIK;
+
+    private static Companion companion;
+
+    public static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(ID, path);
+    }
+
+    @Override
+    public void onInitialize() {
+        ResourceKey<EntityType<?>> key = ResourceKey.create(Registries.ENTITY_TYPE, id("denchik"));
+        DENCHIK = Registry.register(BuiltInRegistries.ENTITY_TYPE, key,
+                EntityType.Builder.<DenchikEntity>of(DenchikEntity::new, MobCategory.MISC)
+                        .sized(0.6f, 1.8f)
+                        .eyeHeight(1.62f)
+                        .clientTrackingRange(10)
+                        .noSave() // тело создаёт Companion, поэтому дубликатов не бывает
+                        .build(key));
+        FabricDefaultAttributeRegistry.register(DENCHIK, DenchikEntity.createDenchikAttributes());
+        PayloadTypeRegistry.clientboundPlay().register(SayPayload.TYPE, SayPayload.CODEC);
+
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> companion = new Companion(server));
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (companion != null) companion.shutdown();
+            companion = null;
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (companion != null) companion.tick();
+        });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            if (companion != null) companion.onJoin(handler.player.getUUID());
+        });
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
+                companion == null || companion.allowDamage(entity, source));
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
+            if (companion != null && taken > 0) companion.afterDamage(entity, source);
+        });
+        ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) ->
+                companion == null || companion.allowDeath(entity, source));
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+            if (companion != null) companion.afterDeath(entity, source);
+        });
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
+            if (companion != null && player instanceof ServerPlayer serverPlayer) {
+                companion.onBlockBroken(serverPlayer, state);
+            }
+        });
+        UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+            if (!(entity instanceof DenchikEntity) || hand != InteractionHand.MAIN_HAND || player.isSpectator()) {
+                return InteractionResult.PASS;
+            }
+            if (companion != null && player instanceof ServerPlayer serverPlayer) {
+                companion.interact(serverPlayer, (DenchikEntity) entity);
+            }
+            return InteractionResult.SUCCESS;
+        });
+    }
+}

@@ -1,0 +1,176 @@
+package ru.denchik;
+
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.util.LandRandomPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.phys.Vec3;
+
+/** «Руки на клавиатуре и мыши»: походка, взгляд, прыжки и выход из застреваний. */
+final class Movement {
+    enum Gait {
+        // Подобрано под скорости игрока: крадётся ~1.3, идёт ~4.3, бежит ~5.6 блока в секунду.
+        SNEAK(0.58), WALK(1.05), SPRINT(0.92);
+
+        final double speed;
+
+        Gait(double speed) {
+            this.speed = speed;
+        }
+    }
+
+    private final DenchikEntity body;
+    private long ticks;
+
+    private Vec3 gazePoint;
+    private Entity gazeEntity;
+    private long gazeUntil;
+    private long nextGlance;
+
+    private Vec3 destination;
+    private long lastPath;
+    private Vec3 checkpoint;
+    private int stuck;
+    private long detourUntil;
+
+    Movement(DenchikEntity body) {
+        this.body = body;
+        // Умеет открывать (и закрывать за собой) двери и не боится воды.
+        body.getNavigation().setCanOpenDoors(true);
+        body.getNavigation().setCanFloat(true);
+    }
+
+    /** Идти к точке. Вызывается каждый тик, путь перестраивается только когда это нужно. */
+    void go(Vec3 target, Gait gait) {
+        if (target == null) return;
+        boolean sprint = gait == Gait.SPRINT && !body.isInWater();
+        body.setSprinting(sprint);
+        if (ticks < detourUntil) return; // сейчас обходит препятствие
+        boolean moved = destination == null || destination.distanceToSqr(target) > 2.0;
+        if ((moved && ticks - lastPath >= 5) || (body.getNavigation().isDone() && ticks - lastPath >= 10)) {
+            destination = target;
+            lastPath = ticks;
+            body.getNavigation().moveTo(target.x, target.y, target.z, gait.speed);
+        }
+        body.getNavigation().setSpeedModifier(gait.speed);
+    }
+
+    void stop() {
+        body.getNavigation().stop();
+        body.setSprinting(false);
+        destination = null;
+        detourUntil = 0;
+        checkpoint = null;
+        stuck = 0;
+    }
+
+    boolean arrived() {
+        return body.getNavigation().isDone();
+    }
+
+    /** Смотреть на кого-то указанное число тиков. */
+    void look(Entity entity, int duration) {
+        gazeEntity = entity;
+        gazePoint = null;
+        gazeUntil = ticks + duration;
+    }
+
+    void look(Vec3 point, int duration) {
+        gazePoint = point;
+        gazeEntity = null;
+        gazeUntil = ticks + duration;
+    }
+
+    /** Случайные взгляды по сторонам: на существ рядом, вдаль, под ноги или в небо. */
+    void glanceAround(ServerLevel level, boolean walking) {
+        if (ticks < nextGlance || ticks < gazeUntil) return;
+        var random = body.getRandom();
+        // На ходу в основном смотрит вперёд и лишь ненадолго отвлекается.
+        nextGlance = ticks + (walking ? 60 + random.nextInt(100) : 25 + random.nextInt(70));
+        int duration = walking ? 12 + random.nextInt(14) : 20 + random.nextInt(40);
+        List<LivingEntity> around = level.getEntitiesOfClass(LivingEntity.class,
+                body.getBoundingBox().inflate(10, 4, 10),
+                e -> e != body && e.isAlive() && body.hasLineOfSight(e));
+        if (!around.isEmpty() && random.nextInt(100) < 45) {
+            look(around.get(random.nextInt(around.size())), duration);
+            return;
+        }
+        double spread = walking ? 55 : 120;
+        double yaw = Math.toRadians(body.getYRot() + (random.nextDouble() * 2 - 1) * spread);
+        double height = random.nextInt(8) == 0 ? 3.5 : random.nextDouble() * 2.2 - 1.4;
+        look(new Vec3(body.getX() - Math.sin(yaw) * 6, body.getEyeY() + height,
+                body.getZ() + Math.cos(yaw) * 6), duration);
+    }
+
+    /** Обновление раз в тик, после всех приказов. */
+    void tick(ServerLevel level) {
+        ticks++;
+        if (ticks < gazeUntil) {
+            if (gazeEntity != null && gazeEntity.isAlive() && gazeEntity.level() == body.level()) {
+                body.getLookControl().setLookAt(gazeEntity.getX(), gazeEntity.getEyeY(), gazeEntity.getZ(),
+                        18.0f, 14.0f);
+            } else if (gazePoint != null) {
+                body.getLookControl().setLookAt(gazePoint.x, gazePoint.y, gazePoint.z, 12.0f, 10.0f);
+            }
+        }
+        if (body.getNavigation().isDone()) {
+            checkpoint = null;
+            return;
+        }
+        sprintJump(level);
+        if (ticks % 20 == 0) checkStuck();
+    }
+
+    /** Прыжки на бегу, как у игрока, но только по ровной и безопасной дороге. */
+    private void sprintJump(ServerLevel level) {
+        if (!body.isSprinting() || !body.onGround() || ticks % 12 != 0) return;
+        Path path = body.getNavigation().getPath();
+        if (path == null || path.isDone() || destination == null || body.distanceToSqr(destination) < 64) return;
+        BlockPos next = path.getNextNodePos();
+        BlockPos here = body.blockPosition();
+        if (next.getY() != here.getY()) return;
+        Vec3 direction = new Vec3(next.getX() + 0.5 - body.getX(), 0, next.getZ() + 0.5 - body.getZ());
+        if (direction.lengthSqr() < 0.01) return;
+        direction = direction.normalize();
+        for (int step = 1; step <= 4; step++) {
+            BlockPos ahead = BlockPos.containing(body.getX() + direction.x * step, body.getY() + 0.1,
+                    body.getZ() + direction.z * step);
+            BlockState floor = level.getBlockState(ahead.below());
+            if (floor.isAir() || !floor.getFluidState().isEmpty()) return; // впереди обрыв или жидкость
+            if (!level.getBlockState(ahead).isAir() || !level.getBlockState(ahead.above()).isAir()
+                    || !level.getBlockState(ahead.above(2)).isAir()) return;
+        }
+        body.getJumpControl().jump();
+    }
+
+    /** Если за секунду почти не сдвинулся: прыжок, затем обход стороной. */
+    private void checkStuck() {
+        Vec3 now = body.position();
+        if (checkpoint != null && now.distanceToSqr(checkpoint) < 0.16) {
+            stuck++;
+            if (stuck == 1) {
+                body.getJumpControl().jump();
+                destination = null;
+            } else {
+                Vec3 side = LandRandomPos.getPos(body, 5, 3);
+                if (side != null) {
+                    body.getNavigation().moveTo(side.x, side.y, side.z, Gait.WALK.speed);
+                    detourUntil = ticks + 30;
+                }
+                destination = null;
+            }
+        } else {
+            stuck = 0;
+        }
+        checkpoint = now;
+    }
+
+    /** true, если обходные манёвры не помогают. */
+    boolean hopeless() {
+        return stuck >= 5;
+    }
+}
