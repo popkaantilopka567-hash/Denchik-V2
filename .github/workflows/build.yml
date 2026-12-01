@@ -1,0 +1,25 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Тесты мозга
+        run: |
+          mkdir -p /tmp/braintest
+          javac -encoding UTF-8 -d /tmp/braintest src/main/java/ru/denchik/brain/*.java test/BrainTest.java
+          java -cp /tmp/braintest BrainTest
+      - name: Сборка мода
+        run: gradle build --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: denchik-jar
+          path: build/libs/*.jar
