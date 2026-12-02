@@ -20,7 +20,7 @@ public class DenchikClient implements ClientModInitializer {
                 (payload, context) -> context.client().execute(() -> Subtitles.show(payload.text(), payload.sound())));
         // Дисклеймер при каждом запуске игры: показывается перед первым главным меню.
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (!disclaimerShown && client.screen instanceof TitleScreen title) {
+            if (!disclaimerShown && client.gui.screen() instanceof TitleScreen title) {
                 disclaimerShown = true;
                 DisclaimerScreen.open(client, title);
             }

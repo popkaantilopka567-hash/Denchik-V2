@@ -49,7 +49,7 @@ final class DisclaimerScreen extends Screen {
         countdown.setPosition(x, below + 6);
         addRenderableWidget(countdown);
 
-        accept = Button.builder(Component.literal("Я понял"), button -> minecraft.setScreen(next))
+        accept = Button.builder(Component.literal("Я понял"), button -> minecraft.gui.setScreen(next))
                 .bounds(width / 2 - 75, below, 150, 20).build();
         accept.visible = ticks >= WAIT_TICKS;
         addRenderableWidget(accept);
@@ -78,6 +78,6 @@ final class DisclaimerScreen extends Screen {
     }
 
     static void open(Minecraft client, Screen title) {
-        client.setScreen(new DisclaimerScreen(title));
+        client.gui.setScreen(new DisclaimerScreen(title));
     }
 }
