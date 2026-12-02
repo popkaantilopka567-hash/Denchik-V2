@@ -25,6 +25,8 @@ public final class Snapshot {
     /** Враждебные мобы поблизости. */
     public final List<ThreatDetector.Threat> threats = new ArrayList<>();
     public double itemDistance = -1;
+    /** Этот предмет игрок бросил Дэнчику. */
+    public boolean itemIsGift;
     public double flowerDistance = -1;
     /** Что интересного рядом (животное, житель) и как далеко. */
     public String interest = "";

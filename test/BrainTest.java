@@ -47,6 +47,59 @@ public class BrainTest {
         return new Brain(lines, new Random(seed));
     }
 
+    static void items() {
+        check(ItemKinds.of("diamond_pickaxe").equals("tool"), "pickaxe is a tool");
+        check(ItemKinds.of("iron_axe").equals("weapon"), "axe is a weapon");
+        check(ItemKinds.of("netherite_sword").equals("weapon"), "netherite sword is a weapon");
+        check(ItemKinds.of("netherite_ingot").equals("netherite"), "netherite ingot");
+        check(ItemKinds.of("cooked_beef").equals("food"), "cooked food");
+        check(ItemKinds.isNice("diamond") && !ItemKinds.isNice("dirt"), "junk is not a gift");
+        Brain br = brain(7);
+        br.think(snap(100, A, 8));
+        Snapshot s = snap(110, A, 8);
+        s.itemDistance = 3;
+        s.itemIsGift = true;
+        Action got = br.think(s).action();
+        check(got == Action.COLLECT, "walks to a thrown gift, got " + got);
+        br = brain(8);
+        br.think(snap(100, A, 8));
+        br.onEvent(Event.world(Event.Type.PICKED_ITEM, "diamond"));
+        check(br.pollSpeech() != null, "talks about a diamond");
+    }
+
+    static void retaliation() {
+        Brain br = brain(11);
+        br.think(snap(100, A, 2));
+        for (int i = 0; i < 3; i++) br.onEvent(new Event(Event.Type.HIT_ME, A, "Vasya", ""));
+        check(br.think(snap(110, A, 2)).action() != Action.RETALIATE, "three hits do not provoke");
+        br.onEvent(new Event(Event.Type.HIT_ME, A, "Vasya", ""));
+        Decision d = br.think(snap(120, A, 2));
+        check(d.action() == Action.RETALIATE && A.equals(d.player()), "fights back after repeated hits");
+        check(br.think(snap(120 + 20 * 12, A, 2)).action() != Action.RETALIATE, "calms down when it stops");
+        Brain one = brain(12);
+        one.think(snap(100, A, 2));
+        one.onEvent(new Event(Event.Type.HIT_ME, A, "Vasya", ""));
+        check(one.think(snap(110, A, 2)).action() != Action.RETALIATE, "single hit is not retaliated");
+        Brain sick = brain(13);
+        sick.think(snap(100, A, 2));
+        for (int i = 0; i < 5; i++) sick.onEvent(new Event(Event.Type.HIT_ME, A, "Vasya", ""));
+        Snapshot hurt = snap(110, A, 2);
+        hurt.health = 0.1;
+        check(sick.think(hurt).action() != Action.RETALIATE, "no retaliation when nearly dead");
+        Brain food = brain(14);
+        Snapshot s = snap(100, A, 5);
+        s.hasFood = true;
+        s.players.get(0).health = 0.3;
+        boolean fed = false;
+        for (long t = 100; t < 400 && !fed; t += 10) {
+            s = snap(t, A, 5);
+            s.hasFood = true;
+            s.players.get(0).health = 0.3;
+            fed = food.think(s).action() == Action.SHARE_FOOD;
+        }
+        check(fed, "shares food with wounded player");
+    }
+
     public static void main(String[] args) throws Exception {
         lines = Lines.load(Files.newBufferedReader(Path.of("src/main/resources/assets/denchik/lines.txt")));
 
@@ -59,6 +112,9 @@ public class BrainTest {
         br.think(snap(0, A, 20));
         check(br.think(threat(10, 20, false, 3, "creeper")).action() == Action.FLEE, "critical preempts follow");
         check(br.state() == State.SURVIVAL, "survival state");
+
+        items();
+        retaliation();
 
         // Threat Detector
         check(assess(true, 1).level() == ThreatDetector.Level.CALM, "no mobs calm");
@@ -237,8 +293,8 @@ public class BrainTest {
         br = brain(8);
         for (int i = 0; i < 10; i++) br.onEvent(new Event(Event.Type.HIT_ME, A, "Vasya", ""));
         boolean slapped = false;
-        for (long t = 10; t < 600 && !slapped; t += 10) slapped = br.think(snap(t, A, 3)).action() == Action.SLAP;
-        check(slapped, "slaps after abuse");
+        for (long t = 10; t < 600 && !slapped; t += 10) slapped = br.think(snap(t, A, 3)).action() == Action.RETALIATE;
+        check(slapped, "fights back after abuse");
 
         // Долгий случайный прогон
         Random r = new Random(7);

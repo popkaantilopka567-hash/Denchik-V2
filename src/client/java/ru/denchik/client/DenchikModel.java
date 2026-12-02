@@ -21,9 +21,15 @@ public class DenchikModel extends PlayerModel {
         float still = Math.max(0, 1 - s.walkAnimationSpeed * 3);
 
         // Дыхание и переминание на месте.
-        head.zRot += sin(t * 0.035f) * 0.04f * still;
-        rightArm.zRot += (sin(t * 0.09f) * 0.025f + 0.02f) * still;
-        leftArm.zRot -= (sin(t * 0.09f) * 0.025f + 0.02f) * still;
+        // Амплитуды подобраны так, чтобы покачивание было заметно, но не раздражало.
+        head.zRot += sin(t * 0.035f) * 0.06f * still;
+        head.xRot += sin(t * 0.05f + 1) * 0.04f * still;
+        rightArm.zRot += (sin(t * 0.09f) * 0.07f + 0.06f) * still;
+        leftArm.zRot -= (sin(t * 0.09f) * 0.07f + 0.06f) * still;
+        rightArm.xRot += sin(t * 0.07f) * 0.06f * still;
+        leftArm.xRot -= sin(t * 0.07f) * 0.06f * still;
+        body.zRot += sin(t * 0.03f) * 0.03f * still;
+        body.yRot += sin(t * 0.025f) * 0.05f * still;
 
         if (s.run > 0) run(s);
         if (s.air > 0) air(s);
@@ -124,6 +130,32 @@ public class DenchikModel extends PlayerModel {
                 arm(rightArm, w, -1.25f, -0.45f, 0);
                 head.xRot = mix(head.xRot, 0.45f, w);
                 head.yRot = mix(head.yRot, -0.3f + sin(t * 0.2f) * 0.08f, w);
+            }
+            case TAP_FOOT -> {
+                // Нетерпеливо постукивает ногой, рука на поясе.
+                rightLeg.xRot += Math.max(0, sin(t * 0.9f)) * -0.45f * w;
+                arm(leftArm, w, -0.3f, 0, -0.5f);
+                head.yRot += sin(t * 0.08f) * 0.3f * w;
+            }
+            case SWAY -> {
+                // Переминается с ноги на ногу, руки болтаются.
+                float rock = sin(t * 0.18f);
+                body.zRot += rock * 0.1f * w;
+                head.zRot -= rock * 0.07f * w;
+                rightArm.zRot += (0.12f + rock * 0.12f) * w;
+                leftArm.zRot -= (0.12f - rock * 0.12f) * w;
+                rightLeg.zRot += rock * 0.06f * w;
+                leftLeg.zRot += rock * 0.06f * w;
+            }
+            case PETTED -> {
+                // Жмурится и тянется к руке: голова на бок, руки подняты, подпрыгивает.
+                float joy = sin(t * 0.7f);
+                head.zRot += (0.32f + joy * 0.08f) * w;
+                head.xRot += 0.15f * w;
+                arm(rightArm, w, -0.5f + joy * 0.12f, 0, 0.55f + joy * 0.12f);
+                arm(leftArm, w, -0.5f - joy * 0.12f, 0, -0.55f - joy * 0.12f);
+                float hop = Math.abs(sin(t * 0.35f)) * 1.5f * w;
+                for (ModelPart part : new ModelPart[]{head, body, rightArm, leftArm}) part.y -= hop;
             }
             case NONE -> {
             }

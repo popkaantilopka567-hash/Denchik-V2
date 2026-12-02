@@ -13,11 +13,15 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.sounds.SoundEvent;
 import ru.denchik.DenchikMod;
+import ru.denchik.SayPayload;
 
 /** Тёмная полупрозрачная плашка с печатающимся текстом, плавно появляется и исчезает. */
 final class Subtitles {
     private static final long VOICE_MS = 993; // длина voice.ogg
     private static final float VOLUME = 0.45f;
+    private static final long SCREAM_MS = 2150; // длина scream.ogg
+    private static final SoundEvent SCREAM = SoundEvent.createVariableRangeEvent(DenchikMod.id("scream"));
+    private static final SoundEvent DEATH = SoundEvent.createVariableRangeEvent(DenchikMod.id("death"));
     private static final long FADE_MS = 250;
     private static final int HEAD = 16;
     private static final SoundEvent VOICE = SoundEvent.createVariableRangeEvent(DenchikMod.id("voice"));
@@ -28,20 +32,46 @@ final class Subtitles {
     private static long start;
     private static long typing;
     private static SimpleSoundInstance playing;
+    private static boolean screaming;
 
     private Subtitles() {
     }
 
-    static void show(String line) {
+    static void show(String line, String sound) {
+        // Звук смерти идёт без субтитров, а прежняя реплика убирается.
+        if (sound.equals(SayPayload.DEATH)) {
+            text = null;
+            play(DEATH, 1, 1);
+            return;
+        }
         text = line;
         start = System.currentTimeMillis();
+        screaming = sound.equals(SayPayload.SCREAM);
+        if (screaming) {
+            typing = SCREAM_MS;
+            play(SCREAM, 1, 1);
+            return;
+        }
         float pitch = 0.8f + (float) Math.random() * 0.4f;
         // Выше тон — быстрее звук, поэтому и текст печатается быстрее.
         typing = (long) (VOICE_MS / pitch);
+        play(VOICE, pitch, VOLUME);
+    }
+
+    private static void play(SoundEvent sound, float pitch, float volume) {
         var sounds = Minecraft.getInstance().getSoundManager();
         if (playing != null) sounds.stop(playing);
-        playing = SimpleSoundInstance.forUI(VOICE, pitch, VOLUME);
+        playing = SimpleSoundInstance.forUI(sound, pitch, volume);
         sounds.play(playing);
+    }
+
+    /** Крик из двух частей: буквы появляются вместе с каждой из них. */
+    private static int screamShown(long age) {
+        int first = text.indexOf(' ');
+        if (first < 0) return text.length();
+        if (age < 890) return (int) Math.max(0, Math.min(first, (age - 40) * first / 500));
+        if (age < 1400) return first;
+        return (int) Math.min(text.length(), first + (age - 1400) * (text.length() - first) / 450);
     }
 
     private static int[] loadFace() {
@@ -93,7 +123,7 @@ final class Subtitles {
             }
         }
         graphics.text(font, "Дэнчик", x + nameOffset, y + (FACE == null ? 5 : 9), color(alpha, 0xFFB347));
-        int shown = (int) Math.min(text.length(), age * text.length() / typing);
+        int shown = screaming ? screamShown(age) : (int) Math.min(text.length(), age * text.length() / typing);
         for (int i = 0; i < lines.size() && shown > 0; i++) {
             String line = lines.get(i);
             graphics.text(font, line.substring(0, Math.min(shown, line.length())), x, y + 5 + header + i * 10,

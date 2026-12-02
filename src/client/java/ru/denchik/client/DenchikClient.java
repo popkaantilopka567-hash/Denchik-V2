@@ -13,7 +13,7 @@ public class DenchikClient implements ClientModInitializer {
     public void onInitializeClient() {
         EntityRenderers.register(DenchikMod.DENCHIK, DenchikRenderer::new);
         ClientPlayNetworking.registerGlobalReceiver(SayPayload.TYPE,
-                (payload, context) -> context.client().execute(() -> Subtitles.show(payload.text())));
+                (payload, context) -> context.client().execute(() -> Subtitles.show(payload.text(), payload.sound())));
         HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, DenchikMod.id("subtitles"),
                 Subtitles::extract);
     }

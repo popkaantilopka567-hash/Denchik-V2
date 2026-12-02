@@ -3,6 +3,7 @@ package ru.denchik;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,6 +48,25 @@ final class Perception {
     private final Map<UUID, Long> positionTimes = new HashMap<>();
     private final Map<UUID, Boolean> moving = new HashMap<>();
 
+    /** Чьё лежащее: ничьё, брошено Дэнчику или не трогать. */
+    enum Claim {
+        NONE, FREE, GIFT
+    }
+
+    private record Grave(ServerLevel level, Vec3 pos, long until) {
+    }
+
+    private final List<ItemEntity> nearbyItems = new ArrayList<>();
+    /** Вещи, которые он сам выложил или отдал. */
+    private final Set<UUID> ignored = new LinkedHashSet<>();
+    private final List<Grave> graves = new ArrayList<>();
+
+    /** Мобы, на которых напал игрок: id моба -> (игрок, до какого тика). */
+    private record Engaged(UUID player, long until) {
+    }
+
+    private final Map<Integer, Engaged> engaged = new HashMap<>();
+
     ItemEntity wantedItem;
     LivingEntity interest;
     /** Только что замеченная ценная вещь; Companion забирает и обнуляет. */
@@ -82,6 +102,46 @@ final class Perception {
         lurkers.clear();
         wantedItem = null;
         interest = null;
+        nearbyItems.clear();
+    }
+
+    /** Игрок ударил моба: Дэнчик будет считать, что тот нападает на игрока, и поможет. */
+    void playerAttacked(Entity mob, ServerPlayer player, long ticks) {
+        engaged.put(mob.getId(), new Engaged(player.getUUID(), ticks + 20 * 10));
+    }
+
+    /** Предметы рядом по результатам последнего осмотра. */
+    List<ItemEntity> nearbyItems() {
+        return nearbyItems;
+    }
+
+    void ignore(ItemEntity item) {
+        if (item == null) return;
+        ignored.add(item.getUUID());
+        if (ignored.size() > 300) ignored.remove(ignored.iterator().next());
+    }
+
+    /** Вещи погибшего игрока не трогает, пока они не пропадут сами. */
+    void protect(ServerPlayer dead, long ticks) {
+        graves.add(new Grave((ServerLevel) dead.level(), dead.position(), ticks + 20 * 600));
+    }
+
+    Claim claim(DenchikEntity body, ItemEntity item, long ticks) {
+        if (item.isRemoved() || item.level() != body.level() || ignored.contains(item.getUUID())) return Claim.NONE;
+        graves.removeIf(grave -> ticks > grave.until());
+        for (Grave grave : graves) {
+            if (grave.level() == item.level() && grave.pos().distanceToSqr(item.position()) < 100) return Claim.NONE;
+        }
+        // Подарок: игрок бросил вещь, и она легла ближе к Дэнчику, чем к самому игроку.
+        if (item.getOwner() instanceof ServerPlayer thrower && body.distanceTo(item) <= 5
+                && (thrower.level() != item.level() || body.distanceTo(item) < thrower.distanceTo(item))) {
+            return Claim.GIFT;
+        }
+        // Лут из-под ног игрока не перехватывает.
+        for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
+            if (!player.isSpectator() && player.distanceTo(item) < 4) return Claim.NONE;
+        }
+        return Claim.FREE;
     }
 
     LivingEntity threat(ThreatDetector.Threat threat) {
@@ -153,6 +213,13 @@ final class Perception {
                     || Math.abs(mob.getY() - body.getY()) > 8) continue;
             LivingEntity target = mob instanceof Mob m ? m.getTarget() : null;
             ServerPlayer prey = target instanceof ServerPlayer p && players.contains(p) ? p : null;
+            Engaged fight = engaged.get(mob.getId());
+            if (prey == null && fight != null) {
+                if (ticks > fight.until()) engaged.remove(mob.getId());
+                else {
+                    for (ServerPlayer p : players) if (p.getUUID().equals(fight.player())) prey = p;
+                }
+            }
             if (CALM_UNLESS_PROVOKED.contains(path(mob)) && prey == null && target != body) continue;
             boolean visible = rays++ < RAYS && body.hasLineOfSight(mob);
             // Мобов за стеной, которым до нас нет дела, не считает.
@@ -178,24 +245,31 @@ final class Perception {
         }
 
         wantedItem = null;
+        boolean wantedIsGift = false;
+        nearbyItems.clear();
         admired.values().removeIf(time -> ticks - time > 20 * 600);
         rays = 0;
         for (Entity entity : sorted(items, body, ticks, ITEM_RANGE)) {
-            if (!(entity instanceof ItemEntity item) || Math.abs(item.getY() - body.getY()) > 3
-                    || rays >= RAYS) continue;
+            if (!(entity instanceof ItemEntity item) || Math.abs(item.getY() - body.getY()) > 3) continue;
+            nearbyItems.add(item);
+            if (rays >= RAYS) continue;
             String id = BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).getPath();
+            Claim claim = claim(body, item, ticks);
             boolean valuable = TREASURES.contains(id) && !admired.containsKey(item.getUUID());
-            boolean free = canCarry && wantedItem == null && !item.hasPickUpDelay()
-                    // Не перехватывает лут из-под ног игрока.
-                    && players.stream().noneMatch(p -> p.distanceTo(item) < 4);
-            if (!valuable && !free) continue;
+            // Подарок важнее всего остального, даже если лежит чуть дальше.
+            boolean wanted = canCarry && claim != Claim.NONE && body.distanceTo(item) <= 9
+                    && (wantedItem == null || (claim == Claim.GIFT && !wantedIsGift));
+            if (!valuable && !wanted) continue;
             rays++;
             if (!body.hasLineOfSight(item)) continue;
             if (valuable) {
                 admired.put(item.getUUID(), ticks);
-                treasure = item;
+                if (claim != Claim.GIFT) treasure = item;
             }
-            if (free && body.distanceTo(item) <= 9) wantedItem = item;
+            if (wanted) {
+                wantedItem = item;
+                wantedIsGift = claim == Claim.GIFT;
+            }
         }
 
         interest = null;
@@ -212,6 +286,7 @@ final class Perception {
         }
 
         s.itemDistance = wantedItem == null ? -1 : body.distanceTo(wantedItem);
+        s.itemIsGift = wantedIsGift;
         s.interest = interest == null ? "" : path(interest);
         s.interestDistance = interest == null ? -1 : body.distanceTo(interest);
     }

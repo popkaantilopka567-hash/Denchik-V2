@@ -1,1 +1,5 @@
-{ "voice": { "sounds": [ "denchik:voice" ] } }
+{
+  "voice": { "sounds": [ "denchik:voice" ] },
+  "scream": { "sounds": [ "denchik:scream" ] },
+  "death": { "sounds": [ "denchik:death" ] }
+}

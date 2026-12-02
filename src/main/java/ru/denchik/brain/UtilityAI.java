@@ -52,6 +52,12 @@ final class UtilityAI {
         if (s.hasFood && s.health < 0.75) {
             add(b, out, Action.EAT, 1.2 - s.health, s.health < 0.35 ? Priority.URGENT : Priority.IMPORTANT, null);
         }
+        // Бьют долго: даёт сдачи, пока игрок не остановится (или пока самому не плохо).
+        UUID avenging = b.avenging();
+        if (avenging != null && s.health > 0.2) {
+            Snapshot.Seen who = s.player(avenging);
+            if (who != null && who.distance < 16) add(b, out, Action.RETALIATE, 1.7, Priority.URGENT, avenging);
+        }
         UUID grudge = b.grudge();
         if (grudge != null && b.slapReady()) {
             Snapshot.Seen g = s.player(grudge);
@@ -74,6 +80,11 @@ final class UtilityAI {
     }
 
     private static void helping(Brain b, Snapshot s, List<Option> out) {
+        // Ему что-то бросили: идёт подобрать, не дожидаясь свободной минуты.
+        if (s.itemIsGift && s.itemDistance >= 0 && b.mode() != Mode.STAY
+                && b.threat().level() == ThreatDetector.Level.CALM) {
+            add(b, out, Action.COLLECT, 1.3, Priority.URGENT, null);
+        }
         for (Snapshot.Seen p : s.players) {
             double liking = b.relation(p.id, p.name).affinity;
             if (liking < -15) continue; // обидчикам не помогает
@@ -82,7 +93,7 @@ final class UtilityAI {
                 add(b, out, Action.WARN, 0.55 + 0.3 * bond, Priority.URGENT, p.id);
             }
             if (b.mode() == Mode.STAY) continue;
-            if (p.needsFood && s.hasFood && s.health >= 0.6 && p.distance < 20) {
+            if ((p.needsFood || p.health < 0.5) && s.hasFood && s.health >= 0.6 && p.distance < 20) {
                 add(b, out, Action.SHARE_FOOD, 0.6 + 0.4 * bond, Priority.IMPORTANT, p.id);
             }
             if (s.hasTorch && s.darkHere && p.distance < 12) {
@@ -138,7 +149,7 @@ final class UtilityAI {
             add(b, out, Action.OBSERVE, 0.25 + 0.4 * curiosity + 0.2 * closeness(s.interestDistance, 16),
                     Priority.NORMAL, null);
         }
-        if (s.itemDistance >= 0) {
+        if (s.itemDistance >= 0 && !s.itemIsGift) {
             add(b, out, Action.COLLECT, 0.3 + 0.6 * closeness(s.itemDistance, 14), Priority.NORMAL, null);
         }
         if (s.flowerDistance >= 0 && !s.dark) {

@@ -20,11 +20,13 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
@@ -48,6 +50,7 @@ import ru.denchik.brain.Brain;
 import ru.denchik.brain.BrainStore;
 import ru.denchik.brain.Decision;
 import ru.denchik.brain.Event;
+import ru.denchik.brain.ItemKinds;
 import ru.denchik.brain.Lines;
 import ru.denchik.brain.Mode;
 import ru.denchik.brain.Snapshot;
@@ -58,6 +61,8 @@ import ru.denchik.brain.ThreatDetector;
 public final class Companion {
     private static final int BACKPACK_SIZE = 18;
     private static final double HEARING = 32;
+    private static final double REACH = 1.7;
+    private static final String SCREAM_TEXT = "АААА- АААА-!";
     private static final Set<String> GIFTS = Set.of("dandelion", "poppy", "blue_orchid", "allium",
             "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy",
             "cornflower", "lily_of_the_valley", "diamond", "emerald", "gold_ingot", "cake", "torch");
@@ -93,6 +98,11 @@ public final class Companion {
     /** Событие требует осмотреться прямо сейчас. */
     private boolean urgent;
     private Action running = Action.IDLE;
+    /** Пока звучит крик или звук смерти, реплики ждут. */
+    private long quietUntil;
+    /** Сколько ещё разглядывать подобранный предмет. */
+    private long showItemUntil;
+    private ItemEntity noticedGift;
     private int observeTicks;
     private boolean warned;
     private String dimension;
@@ -174,6 +184,7 @@ public final class Companion {
             urgent = false;
         }
         exploreBlocks();
+        touchItems();
         act();
         movement.tick((ServerLevel) body.level());
         speak();
@@ -229,6 +240,7 @@ public final class Companion {
         threat = null;
         running = Action.IDLE;
         urgent = true;
+        showItemUntil = 0;
         perception.moved();
         scanner.reset();
         weatherKnown = false;
@@ -304,6 +316,11 @@ public final class Companion {
                 body.play(Gesture.SCARED);
             }
         }
+        // Ему что-то бросили: сразу смотрит на вещь.
+        if (s.itemIsGift && perception.wantedItem != noticedGift) {
+            noticedGift = perception.wantedItem;
+            movement.look(noticedGift, 40);
+        }
         ItemEntity treasure = perception.treasure;
         if (treasure != null) {
             perception.treasure = null;
@@ -326,6 +343,7 @@ public final class Companion {
         perception.added(entity);
         // Враждебный моб появился рядом: осмотреться, не дожидаясь очереди.
         if (entity instanceof Enemy && near(entity, 20)) urgent = true;
+        if (entity instanceof ItemEntity && near(entity, 8)) urgent = true;
     }
 
     public void onEntityUnload(Entity entity) {
@@ -390,8 +408,9 @@ public final class Companion {
         body.setSitting(action == Action.REST && body.onGround() && !body.isInWater() && !crouch);
         // Стоя без дела, иногда чешет голову, потягивается или разглядывает руку.
         if ((action == Action.IDLE || action == Action.WATCH || action == Action.STAY || action == Action.WALK)
-                && movement.arrived() && !body.gesturing() && body.getRandom().nextInt(300) == 0) {
-            Gesture[] habits = {Gesture.SCRATCH, Gesture.STRETCH, Gesture.LOOK_HAND, Gesture.SHRUG};
+                && movement.arrived() && !body.gesturing() && body.getRandom().nextInt(140) == 0) {
+            Gesture[] habits = {Gesture.SCRATCH, Gesture.STRETCH, Gesture.LOOK_HAND, Gesture.SHRUG,
+                    Gesture.TAP_FOOT, Gesture.SWAY};
             body.play(habits[body.getRandom().nextInt(habits.length)]);
         }
 
@@ -438,7 +457,7 @@ public final class Companion {
                 ItemEntity wanted = perception.wantedItem;
                 if (wanted == null || !wanted.isAlive()) break;
                 movement.look(wanted, 2);
-                if (body.distanceTo(wanted) < 1.8) pickUp(wanted);
+                if (body.distanceTo(wanted) < 1.2) movement.stop();
                 else {
                     movement.go(wanted.position(), Movement.Gait.WALK);
                     if (movement.hopeless()) brain.failed(action);
@@ -477,6 +496,10 @@ public final class Companion {
                 if (ticks % 40 < 8) movement.look(threat, 2);
             }
             case FIGHT -> attack(level, threat, 14);
+            case RETALIATE -> {
+                // Бьёт в ответ, пока игрок рядом; выбранный игрок уже в target.
+                if (target != null) attack(level, target, 12);
+            }
             case SLAP -> {
                 // Один удар и всё: после него цель снимается.
                 if (target != null && attack(level, target, 20)) decision = new Decision(Action.IDLE, null);
@@ -639,9 +662,9 @@ public final class Companion {
     }
 
     /** Кладёт предмет игроку в инвентарь, а что не влезло — к его ногам. */
-    private static void give(ServerLevel level, ServerPlayer player, ItemStack stack) {
+    private void give(ServerLevel level, ServerPlayer player, ItemStack stack) {
         player.getInventory().add(stack);
-        if (!stack.isEmpty()) player.spawnAtLocation(level, stack);
+        if (!stack.isEmpty()) perception.ignore(player.spawnAtLocation(level, stack));
     }
 
     private static boolean canPlaceTorch(ServerLevel level, BlockPos pos) {
@@ -703,15 +726,85 @@ public final class Companion {
 
     // ------------------------------------------------------------------ рюкзак
 
-    private void pickUp(ItemEntity item) {
-        if (item.hasPickUpDelay() || backpack.size() >= BACKPACK_SIZE) return;
-        ItemStack picked = item.getItem().copy();
-        backpack.add(picked);
-        if (!isWeapon(picked) && !isGoodFood(picked) && !path(picked).equals("torch")) loot.add(picked);
-        item.discard();
-        perception.wantedItem = null;
+    /** Подбирает то, до чего дотянулся, как игрок. */
+    private void touchItems() {
+        if (showItemUntil != 0 && ticks >= showItemUntil) {
+            showItemUntil = 0;
+            body.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+        }
+        if (brain.downed()) return;
+        for (ItemEntity item : perception.nearbyItems()) {
+            if (item.isRemoved() || item.hasPickUpDelay() || !near(item, REACH)) continue;
+            Perception.Claim claim = perception.claim(body, item, ticks);
+            if (claim != Perception.Claim.NONE && pickUp(item, claim == Perception.Claim.GIFT)) {
+                return; // по одной вещи за тик
+            }
+        }
+    }
+
+    private boolean pickUp(ItemEntity item, boolean gift) {
+        ItemStack rest = item.getItem().copy();
+        ItemStack sample = rest.copyWithCount(1);
+        String id = path(sample);
+        ServerPlayer giver = gift && item.getOwner() instanceof ServerPlayer player ? player : null;
+        // Найденное он может потом отнести игроку; подарки, оружие, еду и факелы оставляет себе.
+        boolean spare = giver == null && !isWeapon(sample) && !isGoodFood(sample) && !id.equals("torch");
+
+        int before = rest.getCount();
+        for (ItemStack kept : backpack) {
+            if (loot.contains(kept) != spare || !ItemStack.isSameItemSameComponents(kept, rest)) continue;
+            int moved = Math.min(rest.getCount(), kept.getMaxStackSize() - kept.getCount());
+            if (moved > 0) {
+                kept.grow(moved);
+                rest.shrink(moved);
+            }
+        }
+        if (!rest.isEmpty() && backpack.size() < BACKPACK_SIZE) {
+            ItemStack added = rest.copy();
+            // Подаренное оружие кладёт первым, чтобы сразу взять в руку.
+            backpack.add(giver != null && isWeapon(added) ? 0 : backpack.size(), added);
+            if (spare) loot.add(added);
+            rest.setCount(0);
+        }
+        int taken = before - rest.getCount();
+        if (taken == 0) {
+            if (giver != null) brain.onEvent(Event.world(Event.Type.BACKPACK_FULL, id));
+            return false;
+        }
+
+        body.take(item, taken);
+        body.playSound(SoundEvents.ITEM_PICKUP, 0.5f, 0.9f + body.getRandom().nextFloat() * 0.4f);
+        if (rest.isEmpty()) item.discard();
+        else item.setItem(rest);
+        if (perception.wantedItem == item) perception.wantedItem = null;
         equipWeapon();
-        brain.onEvent(Event.world(Event.Type.PICKED_ITEM, ""));
+        reactToItem(sample, id, giver);
+        urgent = true;
+        return true;
+    }
+
+    /** Разглядывает находку, жестикулирует и комментирует. */
+    private void reactToItem(ItemStack sample, String id, ServerPlayer giver) {
+        boolean calm = brain.threat().level() == ThreatDetector.Level.CALM;
+        if (calm) {
+            // Только копия для вида: настоящий предмет уже в рюкзаке.
+            body.setItemSlot(EquipmentSlot.OFFHAND, sample.copy());
+            body.setDropChance(EquipmentSlot.OFFHAND, 0.0f);
+            showItemUntil = ticks + 40;
+        }
+        if (giver != null && ItemKinds.isNice(id)) {
+            Event.Type type = isWeapon(sample) ? Event.Type.GIFT_WEAPON
+                    : isGoodFood(sample) ? Event.Type.GIFT_FOOD : Event.Type.GIFT;
+            event(type, giver, id);
+            return;
+        }
+        brain.onEvent(giver == null ? Event.world(Event.Type.PICKED_ITEM, id)
+                : new Event(Event.Type.PICKED_ITEM, giver.getUUID(), name(giver), id));
+        if (!calm || body.gesturing()) return;
+        String kind = ItemKinds.of(id);
+        body.play(ItemKinds.isValuable(id) ? Gesture.CHEER
+                : kind.equals("bad_food") || kind.equals("explosive") ? Gesture.SHAKE
+                : kind.equals("junk") ? Gesture.SHRUG : Gesture.LOOK_HAND);
     }
 
     private int weaponIndex() {
@@ -769,7 +862,7 @@ public final class Companion {
         Entity at = body != null ? body : owner();
         if (at == null) return;
         ServerLevel level = (ServerLevel) at.level();
-        for (ItemStack stack : backpack) at.spawnAtLocation(level, stack);
+        for (ItemStack stack : backpack) perception.ignore(at.spawnAtLocation(level, stack));
         backpack.clear();
         loot.clear();
         equipWeapon();
@@ -782,8 +875,10 @@ public final class Companion {
         movement.look(player, 40);
         ItemStack held = player.getMainHandItem();
         String item = path(held);
-        if (held.isEmpty()) {
-            if (player.isShiftKeyDown()) {
+        boolean gift = isWeapon(held) || isGoodFood(held) || GIFTS.contains(item);
+        if (held.isEmpty() || (!gift && !(item.equals("stick") && player.isShiftKeyDown()))) {
+            // Пустая рука или не подарок: гладит. Shift + пустая рука переключает режим.
+            if (held.isEmpty() && player.isShiftKeyDown()) {
                 if (brain.cycleMode(player.getUUID(), name(player))) {
                     event(Event.Type.MODE_CHANGED, player, brain.mode().name());
                     body.play(Gesture.NOD);
@@ -792,7 +887,11 @@ public final class Companion {
                 }
             } else {
                 event(Event.Type.PET, player, "");
-                if (brain.relation(player.getUUID(), name(player)).affinity >= 0) wiggleUntil = ticks + 24;
+                boolean liked = brain.relation(player.getUUID(), name(player)).affinity >= -15;
+                if (liked) wiggleUntil = ticks + 24;
+                // Сердечки, если ему приятно, и тучка злости, если нет.
+                ((ServerLevel) body.level()).sendParticles(liked ? ParticleTypes.HEART : ParticleTypes.ANGRY_VILLAGER,
+                        body.getX(), body.getY() + 2.0, body.getZ(), liked ? 4 : 2, 0.3, 0.2, 0.3, 0.0);
             }
         } else if (item.equals("stick") && player.isShiftKeyDown()) {
             // Палка + Shift: попросить вещи назад. Отдаёт только тем, к кому хорошо относится.
@@ -800,8 +899,8 @@ public final class Companion {
         } else {
             Event.Type type = isWeapon(held) ? Event.Type.GIFT_WEAPON
                     : isGoodFood(held) ? Event.Type.GIFT_FOOD
-                    : GIFTS.contains(item) ? Event.Type.GIFT : null;
-            if (type == null || backpack.size() >= BACKPACK_SIZE) return;
+                    : Event.Type.GIFT;
+            if (backpack.size() >= BACKPACK_SIZE) return;
             // Факелы берёт всей пачкой, остальное по одному.
             int count = item.equals("torch") ? held.getCount() : 1;
             ItemStack taken = held.copyWithCount(count);
@@ -817,6 +916,7 @@ public final class Companion {
         if (source.getEntity() instanceof ServerPlayer player) {
             body.setPose(Pose.STANDING);
             body.setHealth(8);
+            quietUntil = 0;
             event(Event.Type.WOKEN, player, "");
         }
         return false;
@@ -842,6 +942,7 @@ public final class Companion {
     }
 
     public void onPlayerAttack(ServerPlayer player, Entity victim) {
+        if (victim instanceof Enemy && near(victim, 24)) perception.playerAttacked(victim, player, ticks);
         if (victim != body && victim instanceof LivingEntity && !(victim instanceof Enemy)
                 && !(victim instanceof ServerPlayer) && near(victim, 16)) {
             event(Event.Type.PLAYER_HIT_ANIMAL, player, path(victim));
@@ -873,7 +974,23 @@ public final class Companion {
         body.getNavigation().stop();
         if (source.getEntity() instanceof ServerPlayer player) event(Event.Type.KNOCKED_OUT, player, "");
         else brain.onEvent(Event.world(Event.Type.KNOCKED_OUT, source.getMsgId()));
+        playFallSound();
         return false;
+    }
+
+    /** Лёг на бок: случайно кричит или издаёт звук смерти. Обычная реплика — после него. */
+    private void playFallSound() {
+        boolean scream = body.getRandom().nextBoolean();
+        send(scream ? new SayPayload(SCREAM_TEXT, SayPayload.SCREAM) : new SayPayload("", SayPayload.DEATH));
+        quietUntil = ticks + (scream ? 80 : 75);
+    }
+
+    private void send(SayPayload payload) {
+        for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
+            if (body.distanceTo(player) <= HEARING && ServerPlayNetworking.canSend(player, SayPayload.TYPE)) {
+                ServerPlayNetworking.send(player, payload);
+            }
+        }
     }
 
     private static boolean isForcedKill(DamageSource source) {
@@ -887,6 +1004,7 @@ public final class Companion {
             dropBackpack();
             health = 20;
         } else if (entity instanceof ServerPlayer player) {
+            perception.protect(player, ticks);
             if (near(player, 64)) event(Event.Type.PLAYER_DIED, player, source.getMsgId());
         } else if (entity instanceof Enemy) {
             if (source.getEntity() == body) {
@@ -932,7 +1050,7 @@ public final class Companion {
         double liking = brain.relation(player.getUUID(), name(player)).affinity;
         Gesture gesture = switch (type) {
             case JOIN -> liking < -15 ? Gesture.SHAKE : Gesture.WAVE;
-            case PET -> liking < -15 ? Gesture.SHAKE : Gesture.NOD;
+            case PET -> liking < -15 ? Gesture.SHAKE : Gesture.PETTED;
             case GIFT, GIFT_FOOD, GIFT_WEAPON, DEFENDED_ME -> Gesture.CHEER;
             case HIT_ME, WOKEN -> Gesture.ANGRY;
             case PLAYER_DANGEROUS_ITEM, PLAYER_HIT_ANIMAL -> Gesture.SHAKE;
@@ -946,6 +1064,7 @@ public final class Companion {
     }
 
     private void speak() {
+        if (ticks < quietUntil) return;
         String line = brain.pollSpeech();
         if (line == null) return;
         // Говоря, поворачивается к ближайшему игроку (если не занят дракой или бегством).
@@ -958,11 +1077,7 @@ public final class Companion {
             }
             if (listener != null) movement.look(listener, 30);
         }
-        for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
-            if (body.distanceTo(player) <= HEARING && ServerPlayNetworking.canSend(player, SayPayload.TYPE)) {
-                ServerPlayNetworking.send(player, new SayPayload(line));
-            }
-        }
+        send(new SayPayload(line, ""));
     }
 
     private boolean near(Entity other, double radius) {

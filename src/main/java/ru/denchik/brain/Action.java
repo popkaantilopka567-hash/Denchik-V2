@@ -29,6 +29,7 @@ public enum Action {
     FIGHT(State.SURVIVAL, 0, 0),
     EAT(State.SURVIVAL, 30, 40),
     SLAP(State.SURVIVAL, 60, 60),
+    RETALIATE(State.SURVIVAL, 0, 0),
 
     DOWNED(State.DOWNED, 0, 0);
 

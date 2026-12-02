@@ -16,6 +16,7 @@ import java.util.UUID;
 public final class Brain {
     static final long SPEECH_GAP = 120;          // минимум 6 с между репликами
     static final long CHATTER_GAP = 20 * 75;     // болтовня по своей инициативе
+    static final int RETALIATE_HITS = 4;
     static final long SLAP_COOLDOWN = 20 * 600;  // подзатыльник не чаще раза в 10 минут
 
     final Map<Emotion, Double> emotions = new EnumMap<>(Emotion.class);
@@ -49,6 +50,10 @@ public final class Brain {
     private long lastChatter = 0;
     private long lastSlap = -SLAP_COOLDOWN;
     private UUID grudge;
+    /** Когда игрок бил Дэнчика в последние секунды. */
+    private final java.util.Map<UUID, java.util.ArrayDeque<Long>> beatings = new java.util.HashMap<>();
+    private UUID avenging;
+    private long avengeUntil;
     private long lastThink = -1;
     private boolean downed;
 
@@ -116,6 +121,11 @@ public final class Brain {
 
     UUID grudge() {
         return grudge;
+    }
+
+    /** Игрок, которому Дэнчик сейчас даёт сдачи, или null. */
+    UUID avenging() {
+        return clock < avengeUntil ? avenging : null;
     }
 
     boolean slapReady() {
@@ -247,6 +257,8 @@ public final class Brain {
                 feel(Emotion.ANGER, -20);
                 personality.shift(0, 0.005, -0.005);
                 importance = 6;
+                String kind = key + "." + ItemKinds.of(event.detail());
+                if (lines.has(kind)) key = kind;
             }
             case HIT_ME -> {
                 if (r == null) return;
@@ -258,6 +270,20 @@ public final class Brain {
                 grudge = event.player();
                 importance = 7;
                 key = r.affinity > 30 ? "hit_me.friend" : "hit_me";
+                // Долго бьют: считаем удары за последние 20 секунд.
+                var hits = beatings.computeIfAbsent(event.player(), id -> new java.util.ArrayDeque<>());
+                hits.addLast(clock);
+                while (!hits.isEmpty() && clock - hits.peekFirst() > 20 * 20) hits.removeFirst();
+                if (hits.size() >= RETALIATE_HITS) {
+                    if (clock >= avengeUntil || !event.player().equals(avenging)) {
+                        key = "hit_me.retaliate";
+                        feel(Emotion.ANGER, 40);
+                    }
+                    avenging = event.player();
+                    avengeUntil = clock + 20 * 8; // каждый новый удар продлевает
+                    grudge = avenging;
+                    interrupted = true;
+                }
             }
             case KNOCKED_OUT -> {
                 downed = true;
@@ -316,13 +342,28 @@ public final class Brain {
                 if (importance < 6 && !ready("ore", 20 * 120)) return;
                 if (importance == 6) key = "player_mined_ore.rare";
             }
-            case PICKED_ITEM, PICKED_FLOWER -> {
-                progress(event.type() == Event.Type.PICKED_ITEM
-                        ? GoalSystem.Aim.GATHER : GoalSystem.Aim.BOUQUET, 1);
+            case PICKED_ITEM -> {
+                String kind = ItemKinds.of(event.detail());
+                boolean valuable = ItemKinds.isValuable(event.detail());
+                progress(GoalSystem.Aim.GATHER, 1);
+                feel(Emotion.JOY, valuable ? 15 : 4);
+                feel(Emotion.BOREDOM, -15);
+                importance = valuable ? 6 : 1;
+                // Про одно и то же не болтает: пауза своя на каждый вид предметов.
+                if (!ready("picked." + kind, 20 * 20)) return;
+                if (lines.has("picked_item." + kind)) key = "picked_item." + kind;
+                if (valuable) priority = Priority.IMPORTANT;
+            }
+            case PICKED_FLOWER -> {
+                progress(GoalSystem.Aim.BOUQUET, 1);
                 feel(Emotion.JOY, 4);
                 feel(Emotion.BOREDOM, -15);
                 importance = 1;
                 if (!ready(key, 20 * 60)) return;
+            }
+            case BACKPACK_FULL -> {
+                if (!ready("full", 20 * 30)) return;
+                importance = 1;
             }
             case ATE -> {
                 feel(Emotion.JOY, 5);

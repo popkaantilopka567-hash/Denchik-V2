@@ -11,7 +11,7 @@ public record Event(Type type, UUID player, String name, String detail) {
         PLAYER_ATTACKED, DISCOVERED, STROLLED, OBSERVED, WARNED, HELPED_FOOD, HELPED_TORCH, HELPED_DELIVER,
         HELPED_DEFEND,
         ME_HURT, THREAT_SPOTTED, ALL_CLEAR, RAIN_STOP, PLAYER_SLEEP, PLAYER_OPENED_CHEST, PLAYER_DANGEROUS_ITEM,
-        PLAYER_HIT_ANIMAL, FOUND_TREASURE, FOUND_BLOCK;
+        PLAYER_HIT_ANIMAL, FOUND_TREASURE, FOUND_BLOCK, BACKPACK_FULL;
 
         /** Важность события: от неё зависят очередь реплик и прерывание текущих дел. */
         public Priority priority() {
@@ -23,7 +23,7 @@ public record Event(Type type, UUID player, String name, String detail) {
                         FOUND_TREASURE -> Priority.IMPORTANT;
                 case PLAYER_KILLED_MOB, I_KILLED_MOB, PLAYER_MINED_ORE, HELPED_TORCH, ALL_CLEAR, PLAYER_SLEEP,
                         PLAYER_OPENED_CHEST, PLAYER_HIT_ANIMAL, FOUND_BLOCK, NIGHTFALL, SUNRISE,
-                        RAIN_START, RAIN_STOP -> Priority.NORMAL;
+                        RAIN_START, RAIN_STOP, PICKED_ITEM, BACKPACK_FULL -> Priority.NORMAL;
                 default -> Priority.AMBIENT;
             };
         }
