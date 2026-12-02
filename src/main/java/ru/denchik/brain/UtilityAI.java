@@ -145,6 +145,10 @@ final class UtilityAI {
         add(b, out, Action.WALK, (0.25 + 0.35 * boredom) * vigour, Priority.NORMAL, null);
         add(b, out, Action.EXPLORE, (0.1 + 0.4 * b.personality().curiosity + 0.2 * boredom
                 + (b.mode() == Mode.FREE ? 0.15 : 0)) * vigour * (s.dark ? 0.6 : 1), Priority.NORMAL, null);
+        if (b.growth().level() < Growth.MAX_LEVEL) {
+            add(b, out, Action.TRAIN, (0.12 + 0.3 * b.personality().courage + 0.15 * boredom) * vigour
+                    * (s.dark ? 0.5 : 1), Priority.NORMAL, null);
+        }
         if (s.interestDistance >= 0) {
             add(b, out, Action.OBSERVE, 0.25 + 0.4 * curiosity + 0.2 * closeness(s.interestDistance, 16),
                     Priority.NORMAL, null);

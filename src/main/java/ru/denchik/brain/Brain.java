@@ -34,6 +34,8 @@ public final class Brain {
     final StateMachine states = new StateMachine();
     final GoalSystem goals = new GoalSystem();
     final ExplorationMap map = new ExplorationMap();
+    final Growth growth = new Growth();
+    private final Map<Event.Type, Long> xpAt = new EnumMap<>(Event.Type.class);
     /** Бодрость 0..100: тратится на беготню, восстанавливается отдыхом. */
     double energy = 100;
     private final Map<Action, Long> blockedUntil = new EnumMap<>(Action.class);
@@ -100,6 +102,10 @@ public final class Brain {
 
     StateMachine states() {
         return states;
+    }
+
+    public Growth growth() {
+        return growth;
     }
 
     public GoalSystem goals() {
@@ -221,6 +227,7 @@ public final class Brain {
             repeats = r.count(event.type());
             r.counts.put(event.type(), repeats + 1);
         }
+        reward(event);
         // Привыкание: один и тот же поступок радует всё меньше.
         double fade = 1.0 / (1.0 + repeats * 0.15);
         int importance = 2;
@@ -444,8 +451,31 @@ public final class Brain {
                 importance = 4;
                 if (lines.has("found_block." + event.detail())) key = "found_block." + event.detail();
             }
-            case MODE_CHANGED -> {
+            case MODE_CHANGED, LEVEL_UP -> {
                 return;
+            }
+            case TRAINED -> {
+                feel(Emotion.BOREDOM, -8);
+                feel(Emotion.JOY, 2);
+                progress(GoalSystem.Aim.TRAIN, 1);
+                return;
+            }
+            case PLAYER_CHOPPED -> {
+                if (!ready("chopped", 20 * 90)) return;
+                feel(Emotion.BOREDOM, -5);
+                importance = 1;
+            }
+            case PLAYER_DUG -> {
+                if (!ready("dug", 20 * 150)) return;
+                importance = 1;
+                if (lines.has("player_dug." + event.detail())) key = "player_dug." + event.detail();
+            }
+            case PLAYER_PLACED -> {
+                if (lines.has("player_placed." + event.detail())) {
+                    if (!ready("placed." + event.detail(), 20 * 60)) return;
+                    key = "player_placed." + event.detail();
+                } else if (!ready("placed", 20 * 120)) return;
+                importance = 1;
             }
             case PLAYER_ATTACKED -> {
                 if (r == null || r.affinity < -15 || !ready("attacked", 20 * 15)) return;
@@ -495,6 +525,50 @@ public final class Brain {
                 event.name(), event.detail(), importance));
         say(key, event.name(), event.detail(), priority);
         if (r != null) r.lastSeen = clock;
+    }
+
+    /** Опыт за дела: начисляется всегда, даже если Дэнчик промолчал. */
+    private void reward(Event e) {
+        int xp;
+        Growth.Skill focus;
+        long gap = 0;
+        switch (e.type()) {
+            case I_KILLED_MOB -> { xp = 25; focus = Growth.Skill.STRENGTH; }
+            case HELPED_DEFEND -> { xp = 20; focus = Growth.Skill.STRENGTH; }
+            case DEFENDED_ME -> { xp = 15; focus = Growth.Skill.SPIRIT; }
+            case HELPED_FOOD, HELPED_TORCH, HELPED_DELIVER -> { xp = 12; focus = Growth.Skill.SPIRIT; }
+            case ME_HURT -> { xp = 3; focus = Growth.Skill.VITALITY; gap = 200; }
+            case HIT_ME -> { xp = 2; focus = Growth.Skill.VITALITY; gap = 100; }
+            case ATE -> { xp = 2; focus = Growth.Skill.VITALITY; }
+            case DISCOVERED -> { xp = 6; focus = Growth.Skill.AGILITY; }
+            case STROLLED -> { xp = 5; focus = Growth.Skill.AGILITY; }
+            case OBSERVED -> { xp = 4; focus = Growth.Skill.SPIRIT; }
+            case FOUND_TREASURE, FOUND_BLOCK -> { xp = 4; focus = Growth.Skill.AGILITY; gap = 300; }
+            case PICKED_ITEM -> { xp = 1; focus = Growth.Skill.AGILITY; gap = 100; }
+            case PET -> { xp = 2; focus = Growth.Skill.SPIRIT; gap = 1200; }
+            case GIFT, GIFT_FOOD, GIFT_WEAPON -> { xp = 4; focus = Growth.Skill.SPIRIT; }
+            case TRAINED -> {
+                xp = 8;
+                focus = Growth.Skill.SPIRIT;
+                for (Growth.Skill s : Growth.Skill.values()) if (s.name().equals(e.detail())) focus = s;
+            }
+            default -> {
+                return;
+            }
+        }
+        Long last = xpAt.get(e.type());
+        if (gap > 0 && last != null && clock - last < gap) return;
+        xpAt.put(e.type(), clock);
+        Growth.LevelUp up = growth.add(xp, focus, random);
+        if (up == null) return;
+        feel(Emotion.JOY, 30);
+        feel(Emotion.BOREDOM, -20);
+        if (up.skill() == Growth.Skill.STRENGTH) personality.shift(0.01, 0, 0);
+        if (up.skill() == Growth.Skill.SPIRIT) personality.shift(0.015, 0, 0);
+        memory.add(new Memory.Episode(clock, Event.Type.LEVEL_UP, null, "", String.valueOf(up.level()), 6));
+        interrupted = true;
+        String key = up.skill() == null ? "level_up" : "level_up." + up.skill().name().toLowerCase();
+        say(key, "", String.valueOf(up.level()), Priority.IMPORTANT);
     }
 
     private boolean ready(String tag, long gap) {
@@ -567,7 +641,7 @@ public final class Brain {
             }
         }
         ThreatDetector.Level before = threat.level();
-        threat = detector.assess(s, personality.courage, id -> relations.containsKey(id)
+        threat = detector.assess(s, Math.min(0.95, personality.courage + 0.03 * growth.skill(Growth.Skill.SPIRIT)), id -> relations.containsKey(id)
                 && relations.get(id).affinity >= -15);
         boolean calm = threat.level() == ThreatDetector.Level.CALM;
         if (!calm) whimUntil = 0;
@@ -625,6 +699,8 @@ public final class Brain {
             case COMPANION -> states.action() == Action.FOLLOW ? -0.007 : -0.002;
             case IDLE -> -0.001;
         };
+        // Выносливый устаёт медленнее.
+        if (rate < 0) rate *= 1 - 0.04 * growth.skill(Growth.Skill.SPIRIT);
         energy = Relationship.clamp(energy + rate * dt, 0, 100);
     }
 
@@ -658,7 +734,7 @@ public final class Brain {
         if (clock - lastChatter < CHATTER_GAP || clock - lastSpeech < CHATTER_GAP / 2) return;
         lastChatter = clock + random.nextInt(20 * 45);
         Relationship r = relation(companion.id, companion.name);
-        int roll = random.nextInt(5);
+        int roll = random.nextInt(6);
         if (roll == 0) {
             List<Memory.Episode> old = memory.memorable(companion.id, clock - 20 * 180);
             if (!old.isEmpty()) {
@@ -670,6 +746,7 @@ public final class Brain {
         String key;
         if (roll == 1 && companion.health < 0.35) key = "see.low_health";
         else if (roll == 1 && lines.has("see.holding." + companion.holding)) key = "see.holding." + companion.holding;
+        else if (roll == 5 && lines.has("see.doing." + companion.doing)) key = "see.doing." + companion.doing;
         else if (roll == 2) key = "idle.opinion." + r.level().name().toLowerCase();
         else if (roll == 3) key = s.raining ? "idle.rain" : s.dark ? "idle.night" : "idle.day";
         else {

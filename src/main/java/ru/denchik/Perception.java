@@ -193,6 +193,9 @@ final class Perception {
             seen.health = player.getHealth() / player.getMaxHealth();
             seen.holding = BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).getPath();
             seen.needsFood = !player.hasInfiniteMaterials() && player.getFoodData().getFoodLevel() <= 12;
+            seen.doing = player.isFallFlying() ? "gliding" : player.isPassenger() ? "riding"
+                    : player.isOnFire() ? "burning" : player.isSwimming() || player.isInWater() ? "swimming"
+                    : player.isSprinting() ? "sprinting" : player.isShiftKeyDown() ? "sneaking" : "";
             // Движение оценивается по смещению не чаще раза в 8 тиков.
             Long since = positionTimes.get(id);
             if (since == null || ticks - since >= 8) {

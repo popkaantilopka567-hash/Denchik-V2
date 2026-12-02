@@ -14,6 +14,7 @@ public enum Action {
     OBSERVE(State.ACTIVITY, 120, 220),
     COLLECT(State.ACTIVITY, 60, 120),
     FLOWER(State.ACTIVITY, 80, 140),
+    TRAIN(State.ACTIVITY, 200, 400),
 
     REST(State.RESTING, 200, 400),
 

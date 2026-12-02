@@ -100,6 +100,35 @@ public class BrainTest {
         check(fed, "shares food with wounded player");
     }
 
+    static void growth() throws Exception {
+        Brain br = brain(21);
+        check(br.growth().level() == 1, "starts at level 1");
+        for (int i = 0; i < 12; i++) br.onEvent(Event.world(Event.Type.I_KILLED_MOB, "zombie"));
+        check(br.growth().level() > 1, "levels up from kills");
+        int points = 0;
+        for (Growth.Skill s : Growth.Skill.values()) points += br.growth().skill(s);
+        check(points == br.growth().level() - 1, "one skill point per level");
+        check(br.growth().skill(Growth.Skill.STRENGTH) >= 1, "fighting trains strength");
+        check(br.growth().version() >= br.growth().level() - 1, "version changes on level up");
+        Path f = Files.createTempFile("brain", ".properties");
+        BrainStore.save(br, f);
+        Brain copy = brain(22);
+        BrainStore.load(copy, f);
+        check(copy.growth().level() == br.growth().level() && copy.growth().xp() == br.growth().xp(), "growth persisted");
+        check(copy.growth().skill(Growth.Skill.STRENGTH) == br.growth().skill(Growth.Skill.STRENGTH), "skills persisted");
+        for (int i = 0; i < 5000; i++) br.onEvent(Event.world(Event.Type.I_KILLED_MOB, "zombie"));
+        check(br.growth().level() == Growth.MAX_LEVEL, "level is capped");
+        for (Growth.Skill s : Growth.Skill.values()) check(br.growth().skill(s) <= Growth.MAX_SKILL, "skill cap");
+        Brain t = brain(23);
+        boolean trained = false;
+        for (long time = 0; time < 20 * 60 * 20 && !trained; time += 10) {
+            Snapshot s = snap(time, A, 3);
+            s.time = time;
+            trained = t.think(s).action() == Action.TRAIN;
+        }
+        check(trained, "chooses to train on its own");
+    }
+
     public static void main(String[] args) throws Exception {
         lines = Lines.load(Files.newBufferedReader(Path.of("src/main/resources/assets/denchik/lines.txt")));
 
@@ -115,6 +144,7 @@ public class BrainTest {
 
         items();
         retaliation();
+        growth();
 
         // Threat Detector
         check(assess(true, 1).level() == ThreatDetector.Level.CALM, "no mobs calm");

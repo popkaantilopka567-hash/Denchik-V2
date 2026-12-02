@@ -11,7 +11,8 @@ public record Event(Type type, UUID player, String name, String detail) {
         PLAYER_ATTACKED, DISCOVERED, STROLLED, OBSERVED, WARNED, HELPED_FOOD, HELPED_TORCH, HELPED_DELIVER,
         HELPED_DEFEND,
         ME_HURT, THREAT_SPOTTED, ALL_CLEAR, RAIN_STOP, PLAYER_SLEEP, PLAYER_OPENED_CHEST, PLAYER_DANGEROUS_ITEM,
-        PLAYER_HIT_ANIMAL, FOUND_TREASURE, FOUND_BLOCK, BACKPACK_FULL;
+        PLAYER_HIT_ANIMAL, FOUND_TREASURE, FOUND_BLOCK, BACKPACK_FULL,
+        PLAYER_CHOPPED, PLAYER_DUG, PLAYER_PLACED, TRAINED, LEVEL_UP;
 
         /** Важность события: от неё зависят очередь реплик и прерывание текущих дел. */
         public Priority priority() {

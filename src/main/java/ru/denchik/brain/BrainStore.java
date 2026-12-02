@@ -38,6 +38,11 @@ public final class BrainStore {
         if (b.goals.aim != null) {
             p.setProperty("goal", b.goals.aim.name() + "," + b.goals.progress + "," + b.goals.deadline);
         }
+        p.setProperty("growth", b.growth.level + "," + b.growth.xp);
+        for (Growth.Skill s : Growth.Skill.values()) {
+            p.setProperty("skill." + s, Integer.toString(b.growth.skills.get(s)));
+            p.setProperty("practice." + s, Integer.toString(b.growth.practice.get(s)));
+        }
         b.map.cells.forEach((cell, n) -> p.setProperty("map." + cell, Integer.toString(n)));
         int i = 0;
         for (Memory.Episode e : b.memory.all()) {
@@ -80,6 +85,14 @@ public final class BrainStore {
         }
         b.energy = Double.parseDouble(p.getProperty("energy", "100"));
         b.goals.nextAt = Long.parseLong(p.getProperty("goal.next", Long.toString(b.clock + 20 * 30)));
+        String[] g0 = p.getProperty("growth", "1,0").split(",");
+        b.growth.level = Math.max(1, Math.min(Growth.MAX_LEVEL, Integer.parseInt(g0[0])));
+        b.growth.xp = Integer.parseInt(g0[1]);
+        b.growth.version++;
+        for (Growth.Skill s : Growth.Skill.values()) {
+            b.growth.skills.put(s, Integer.parseInt(p.getProperty("skill." + s, "0")));
+            b.growth.practice.put(s, Integer.parseInt(p.getProperty("practice." + s, "0")));
+        }
         String goal = p.getProperty("goal");
         if (goal != null) {
             String[] g = goal.split(",");

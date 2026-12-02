@@ -40,6 +40,8 @@ public final class Snapshot {
         public String holding = "";
         public boolean moving;
         public boolean needsFood;
+        /** Чем занят игрок: sneaking, sprinting, swimming, burning, riding, gliding или пусто. */
+        public String doing = "";
         public Seen(UUID id, String name, double distance) {
             this.id = id;
             this.name = name;

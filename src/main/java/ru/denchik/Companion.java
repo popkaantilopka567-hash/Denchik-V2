@@ -35,6 +35,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.util.LandRandomPos;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
@@ -50,6 +51,7 @@ import ru.denchik.brain.Brain;
 import ru.denchik.brain.BrainStore;
 import ru.denchik.brain.Decision;
 import ru.denchik.brain.Event;
+import ru.denchik.brain.Growth;
 import ru.denchik.brain.ItemKinds;
 import ru.denchik.brain.Lines;
 import ru.denchik.brain.Mode;
@@ -98,6 +100,10 @@ public final class Companion {
     /** Событие требует осмотреться прямо сейчас. */
     private boolean urgent;
     private Action running = Action.IDLE;
+    private long growthSeen = -1;
+    private Vec3 trainSpot;
+    private int trainTicks;
+    private long trainPause;
     /** Пока звучит крик или звук смерти, реплики ждут. */
     private long quietUntil;
     /** Сколько ещё разглядывать подобранный предмет. */
@@ -184,6 +190,7 @@ public final class Companion {
             urgent = false;
         }
         exploreBlocks();
+        if (growthSeen != brain.growth().version()) levelUp();
         touchItems();
         act();
         movement.tick((ServerLevel) body.level());
@@ -229,11 +236,12 @@ public final class Companion {
         DenchikEntity created = DenchikMod.DENCHIK.create(level, EntitySpawnReason.TRIGGERED);
         if (created == null) return;
         created.snapTo(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5, yaw, 0);
-        created.setCustomName(Component.literal("Дэнчик"));
         created.setCustomNameVisible(true);
-        created.setHealth(Math.max(1, health));
+        applyGrowth(created, false);
+        created.setHealth(Math.max(1, Math.min(health, created.getMaxHealth())));
         if (!level.addFreshEntity(created)) return;
         body = created;
+        growthSeen = brain.growth().version();
         movement = new Movement(created);
         wanderTarget = null;
         escape = null;
@@ -398,6 +406,8 @@ public final class Companion {
             escape = null;
             observeTicks = 0;
             warned = false;
+            trainSpot = null;
+            trainTicks = 0;
         }
         // Приседает, когда отдыхает, крадётся вместе с игроком или «здоровается» шифтом.
         boolean sneakAlong = target != null && target.isShiftKeyDown() && body.distanceTo(target) < 8
@@ -485,6 +495,7 @@ public final class Companion {
                     if (movement.hopeless()) brain.failed(action);
                 }
             }
+            case TRAIN -> train(level);
             case EAT -> eat();
             case FLEE -> {
                 if (threat == null) break;
@@ -505,6 +516,64 @@ public final class Companion {
                 if (target != null && attack(level, target, 20)) decision = new Decision(Action.IDLE, null);
             }
             case DOWNED -> movement.stop();
+        }
+    }
+
+    /** Характеристики по навыкам. */
+    private void applyGrowth(DenchikEntity target, boolean heal) {
+        var growth = brain.growth();
+        double vitality = growth.skill(Growth.Skill.VITALITY);
+        double strength = growth.skill(Growth.Skill.STRENGTH);
+        double agility = growth.skill(Growth.Skill.AGILITY);
+        // Уровень тоже понемногу прибавляет здоровье и силу.
+        double bonus = (growth.level() - 1) * 0.1;
+        DenchikEntity attributes = target;
+        attributes.getAttribute(Attributes.MAX_HEALTH).setBaseValue(20 + 2 * vitality + bonus * 2);
+        attributes.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(2 + 0.5 * strength + bonus);
+        attributes.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0.3 + 0.005 * agility);
+        attributes.setCustomName(Component.literal("Дэнчик · ур. " + growth.level()));
+        if (heal) attributes.setHealth(attributes.getMaxHealth());
+    }
+
+    /** Повышение уровня: вспышка радости, полное здоровье и новое имя. */
+    private void levelUp() {
+        growthSeen = brain.growth().version();
+        applyGrowth(body, true);
+        health = body.getHealth();
+        ((ServerLevel) body.level()).sendParticles(ParticleTypes.HAPPY_VILLAGER,
+                body.getX(), body.getY() + 1.2, body.getZ(), 18, 0.5, 0.7, 0.5, 0.0);
+        if (!brain.downed()) body.play(Gesture.CHEER);
+    }
+
+    /** Тренировка: бегает по кругу и машет рукой, как будто бьёт невидимого врага. */
+    private void train(ServerLevel level) {
+        if (trainSpot == null || body.distanceToSqr(trainSpot) < 2.5 || movement.hopeless()) {
+            movement.stop();
+            if (trainSpot != null) {
+                trainSpot = null;
+                trainPause = ticks + 30 + body.getRandom().nextInt(30);
+            }
+            if (ticks >= trainPause) {
+                trainSpot = LandRandomPos.getPos(body, 7, 3);
+                if (trainSpot == null) {
+                    brain.failed(Action.TRAIN);
+                    return;
+                }
+            } else {
+                // Серия ударов в воздух с прыжками.
+                if (ticks % 7 == 0) body.swingForAttack(InteractionHand.MAIN_HAND);
+                if (ticks % 25 == 0 && body.onGround()) body.getJumpControl().jump();
+                if (ticks % 20 == 0) {
+                    double yaw = Math.toRadians(body.getRandom().nextInt(360));
+                    movement.look(new Vec3(body.getX() - Math.sin(yaw) * 4, body.getEyeY(), body.getZ() + Math.cos(yaw) * 4), 20);
+                }
+            }
+        } else {
+            movement.go(trainSpot, Movement.Gait.SPRINT);
+        }
+        if (++trainTicks % 100 == 0) {
+            String[] focus = {"STRENGTH", "AGILITY", "SPIRIT"};
+            brain.onEvent(Event.world(Event.Type.TRAINED, focus[(trainTicks / 100) % 3]));
         }
     }
 
@@ -960,6 +1029,9 @@ public final class Companion {
         String block = BuiltInRegistries.BLOCK.getKey(
                 ((ServerLevel) player.level()).getBlockState(pos).getBlock()).getPath();
         if (block.endsWith("chest") || block.equals("barrel")) event(Event.Type.PLAYER_OPENED_CHEST, player, block);
+        else if (held.getItem() instanceof net.minecraft.world.item.BlockItem && !player.isSpectator()) {
+            event(Event.Type.PLAYER_PLACED, player, item);
+        }
     }
 
     public void onPlayerSleep(ServerPlayer player) {
@@ -1023,8 +1095,14 @@ public final class Companion {
 
     public void onBlockBroken(ServerPlayer player, BlockState state) {
         String block = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
-        if (body != null && near(player, 16) && (block.endsWith("_ore") || block.equals("ancient_debris"))) {
+        if (body == null || !near(player, 16)) return;
+        if (block.endsWith("_ore") || block.equals("ancient_debris")) {
             event(Event.Type.PLAYER_MINED_ORE, player, block);
+        } else if (block.endsWith("_log") || block.endsWith("_stem")) {
+            event(Event.Type.PLAYER_CHOPPED, player, block);
+        } else if (Set.of("dirt", "grass_block", "sand", "gravel", "stone", "cobblestone", "netherrack",
+                "deepslate", "clay", "snow_block", "sandstone", "obsidian").contains(block)) {
+            event(Event.Type.PLAYER_DUG, player, block);
         }
     }
 

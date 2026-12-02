@@ -8,7 +8,7 @@ public final class GoalSystem {
     static final double BONUS = 1.7;
 
     public enum Aim {
-        EXPLORE_AREA(3), STROLL(3), SIGHTSEE(3), GATHER(4), BOUQUET(1), BE_USEFUL(2), TAKE_BREAK(600);
+        EXPLORE_AREA(3), STROLL(3), SIGHTSEE(3), GATHER(4), BOUQUET(1), BE_USEFUL(2), TRAIN(5), TAKE_BREAK(600);
 
         public final int target;
 
@@ -24,6 +24,7 @@ public final class GoalSystem {
                 case GATHER -> a == Action.COLLECT;
                 case BOUQUET -> a == Action.FLOWER;
                 case BE_USEFUL -> a.state == State.HELPING;
+                case TRAIN -> a == Action.TRAIN;
                 case TAKE_BREAK -> a == Action.REST;
             };
         }
@@ -83,6 +84,7 @@ public final class GoalSystem {
                 case GATHER -> 0.35;
                 case BOUQUET -> 0.05 + b.feeling(Emotion.JOY) / 250;
                 case BE_USEFUL -> b.personality().sociability * 0.8;
+                case TRAIN -> 0.15 + b.personality().courage * 0.4;
                 case TAKE_BREAK -> tired * tired * 2;
             };
             // Стоя на месте, можно только отдыхать.
