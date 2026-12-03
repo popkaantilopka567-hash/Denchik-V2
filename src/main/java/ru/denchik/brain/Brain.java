@@ -104,6 +104,182 @@ public final class Brain {
         return states;
     }
 
+    /** Просьба игрока: добыть amount блоков ресурса resource. */
+    public record Job(String resource, int amount, int done, UUID player, long since) {
+    }
+
+    private Job job;
+    private UUID builder;
+    private int toolTier;
+    private UUID recallPlayer;
+    private long recallUntil;
+    private long nextSelfJob = 20 * 90;
+    private boolean craftPending;
+    private long buildSince;
+    private boolean pranks = true;
+    private UUID prankTarget;
+    private long prankUntil;
+    private long prankReadyAt = 20 * 120;
+    private long nextPrankCheck;
+    private UUID bringTo;
+    private long bringUntil;
+
+    /** Включает или выключает шутки (config/denchik/settings.properties). */
+    public void setPranks(boolean enabled) {
+        pranks = enabled;
+        if (!enabled) prankTarget = null;
+    }
+
+    /** Нужно ли сейчас высматривать обрывы: шутки включены и отдохнули. */
+    public boolean prankWanted() {
+        return pranks && clock >= prankReadyAt && mode != Mode.STAY && !downed();
+    }
+
+    public UUID prankTarget() {
+        return prankTarget;
+    }
+
+    public void abortPrank() {
+        prankTarget = null;
+    }
+
+    /** Кому он сейчас ставит блоки (просьба «поставь блоки»), иначе null. */
+    public UUID building() {
+        return builder;
+    }
+
+    public boolean startBuild(UUID player, String name) {
+        Relationship r = relation(player, name);
+        boolean ok = r.affinity >= -15 && !downed() && energy > 8 && job == null
+                && threat.level() == ThreatDetector.Level.CALM;
+        if (!ok) {
+            say("job.refused", name, "", Priority.IMPORTANT);
+            return false;
+        }
+        builder = player;
+        buildSince = clock;
+        interrupted = true;
+        say("build.start", name, "", Priority.IMPORTANT);
+        return true;
+    }
+
+    /** Поставлено placed блоков, reason пуст — всё получилось, иначе noblocks или spot. */
+    public void finishBuild(int placed, String reason) {
+        if (builder == null) return;
+        Relationship r = relations.get(builder);
+        builder = null;
+        interrupted = true;
+        String name = r == null ? "" : r.name;
+        if (placed > 0) {
+            if (r != null) r.change(2, 1);
+            feel(Emotion.JOY, 8);
+            grow(10, Growth.Skill.SPIRIT);
+            say("build.done", name, String.valueOf(placed), Priority.IMPORTANT);
+        } else {
+            say("build.failed." + (reason.isEmpty() ? "spot" : reason), name, "", Priority.IMPORTANT);
+        }
+    }
+
+    /** 0 — без инструментов, 1 — есть деревянная кирка, 2 — каменная. */
+    public void setToolTier(int tier) {
+        toolTier = tier;
+    }
+
+    /** Один раз true после самостоятельной добычи: пора скрафтить инструменты. */
+    public boolean takeCraft() {
+        boolean wanted = craftPending;
+        craftPending = false;
+        return wanted;
+    }
+
+    public Job job() {
+        return job;
+    }
+
+    /** Кому нужно принести добытое. */
+    public UUID bringTo() {
+        return clock < bringUntil ? bringTo : null;
+    }
+
+    /** Принять просьбу. false — отказ (обидчику, в опасности, при усталости). */
+    public boolean startJob(UUID player, String name, String resource, int amount) {
+        Relationship r = relation(player, name);
+        boolean ok = r.affinity >= -15 && !downed() && energy > 8 && threat.level() == ThreatDetector.Level.CALM;
+        if (!ok) {
+            say("job.refused", name, String.valueOf(amount), Priority.IMPORTANT);
+            return false;
+        }
+        job = new Job(resource, amount, 0, player, clock);
+        interrupted = true;
+        feel(Emotion.BOREDOM, -10);
+        String key = "job.start." + resource;
+        say(lines.has(key) ? key : "job.start", name, String.valueOf(amount), Priority.IMPORTANT);
+        return true;
+    }
+
+    /** Добыто ещё n блоков. */
+    public void jobProgress(int n) {
+        if (job == null) return;
+        job = new Job(job.resource(), job.amount(), job.done() + n, job.player(), job.since());
+        if (job.done() < job.amount()) return;
+        if (job.player() == null) {
+            String what = job.resource().equals("wood") ? "wood" : "stone";
+            job = null;
+            interrupted = true;
+            craftPending = true;
+            nextSelfJob = clock + 20 * 60 * 3;
+            feel(Emotion.JOY, 6);
+            grow(10, Growth.Skill.SPIRIT);
+            say("self.done." + what, "", "", Priority.IMPORTANT);
+            return;
+        }
+        UUID who = job.player();
+        bringTo = who;
+        bringUntil = clock + 20 * 180;
+        job = null;
+        interrupted = true;
+        Relationship r = relations.get(who);
+        if (r != null) r.change(3, 1);
+        feel(Emotion.JOY, 12);
+        grow(15, Growth.Skill.SPIRIT);
+        say("job.done", r == null ? "" : r.name, "", Priority.IMPORTANT);
+    }
+
+    /** Задание не удалось: reason = none, full, timeout. */
+    public void jobFailed(String reason) {
+        if (job == null) return;
+        if (job.player() == null) {
+            boolean wood = job.resource().equals("wood");
+            job = null;
+            interrupted = true;
+            craftPending = wood; // что успел принести, всё равно пустит в дело
+            nextSelfJob = clock + 20 * 60 * 8;
+            say("self.failed", "", "", Priority.IMPORTANT);
+            return;
+        }
+        UUID who = job.player();
+        job = null;
+        interrupted = true;
+        Relationship r = relations.get(who);
+        String key = "job.failed." + reason;
+        say(lines.has(key) ? key : "job.failed", r == null ? "" : r.name, "", Priority.IMPORTANT);
+        // Что успел добыть, всё равно принесёт.
+        bringTo = who;
+        bringUntil = clock + 20 * 120;
+    }
+
+    public void cancelJob() {
+        if (builder != null) {
+            builder = null;
+            interrupted = true;
+        }
+        if (job == null) return;
+        Relationship r = relations.get(job.player());
+        job = null;
+        interrupted = true;
+        say("job.cancel", r == null ? "" : r.name, "", Priority.IMPORTANT);
+    }
+
     public Growth growth() {
         return growth;
     }
@@ -190,6 +366,35 @@ public final class Brain {
 
     public boolean downed() {
         return downed;
+    }
+
+    /** Команда «вернись»: бросает дела и бежит к игроку. false — если он Дэнчику враг. */
+    public boolean recall(UUID id, String name) {
+        Relationship r = relation(id, name);
+        if (r.level() == Relationship.Level.ENEMY) {
+            say("refuse", name, "", Priority.IMPORTANT);
+            return false;
+        }
+        mode = Mode.FOLLOW;
+        leader = id;
+        recallPlayer = id;
+        recallUntil = clock + 20 * 90;
+        job = null;
+        builder = null;
+        prankTarget = null;
+        nextSelfJob = Math.max(nextSelfJob, clock + 20 * 60 * 2);
+        interrupted = true;
+        say("recall", name, "", Priority.IMPORTANT);
+        return true;
+    }
+
+    /** Кого он сейчас спешит найти по команде, иначе null. */
+    public UUID recalled() {
+        return clock < recallUntil ? recallPlayer : null;
+    }
+
+    public void recallDone() {
+        recallUntil = 0;
     }
 
     /** Игрок переключает режим. Тот, кому Дэнчик не доверяет, командовать не может. */
@@ -451,8 +656,16 @@ public final class Brain {
                 importance = 4;
                 if (lines.has("found_block." + event.detail())) key = "found_block." + event.detail();
             }
-            case MODE_CHANGED, LEVEL_UP -> {
+            case MODE_CHANGED, LEVEL_UP, MINED -> {
                 return;
+            }
+            case PRANKED -> {
+                prankTarget = null;
+                prankReadyAt = clock + 20 * 60 * 5;
+                feel(Emotion.JOY, 12);
+                feel(Emotion.BOREDOM, -20);
+                if (r != null) r.change(-2, -1);
+                importance = 3;
             }
             case TRAINED -> {
                 feel(Emotion.BOREDOM, -8);
@@ -547,6 +760,7 @@ public final class Brain {
             case PICKED_ITEM -> { xp = 1; focus = Growth.Skill.AGILITY; gap = 100; }
             case PET -> { xp = 2; focus = Growth.Skill.SPIRIT; gap = 1200; }
             case GIFT, GIFT_FOOD, GIFT_WEAPON -> { xp = 4; focus = Growth.Skill.SPIRIT; }
+            case MINED -> { xp = 2; focus = Growth.Skill.STRENGTH; gap = 40; }
             case TRAINED -> {
                 xp = 8;
                 focus = Growth.Skill.SPIRIT;
@@ -559,6 +773,11 @@ public final class Brain {
         Long last = xpAt.get(e.type());
         if (gap > 0 && last != null && clock - last < gap) return;
         xpAt.put(e.type(), clock);
+        grow(xp, focus);
+    }
+
+    /** Начисляет опыт и, если уровень вырос, радуется. */
+    private void grow(int xp, Growth.Skill focus) {
         Growth.LevelUp up = growth.add(xp, focus, random);
         if (up == null) return;
         feel(Emotion.JOY, 30);
@@ -663,6 +882,41 @@ public final class Brain {
         if (fresh != null) say("aim.start." + fresh.name().toLowerCase(), "", "", Priority.NORMAL);
         if (states.action() == Action.REST) progress(GoalSystem.Aim.TAKE_BREAK, (int) dt);
 
+        if (bringTo != null && !s.hasLoot) bringTo = null;
+        if (prankTarget != null && clock > prankUntil) prankTarget = null;
+        // Игрок ушёл далеко: самостоятельное дело бросает и догоняет.
+        if (job != null && job.player() == null && s.players.stream().allMatch(p -> p.distance > 30)) {
+            job = null;
+            interrupted = true;
+            nextSelfJob = clock + 20 * 60 * 3;
+        }
+        // Иногда уходит сам: рубит дерево, потом добывает камень и делает инструменты.
+        if (job == null && builder == null && prankTarget == null && calm && mode != Mode.STAY && !downed()
+                && toolTier < 2 && clock >= nextSelfJob && energy > 30 && s.health > 0.7 && !s.dark
+                && !s.raining && s.dimension.equals("overworld") && s.players.stream().noneMatch(p -> p.moving)) {
+            nextSelfJob = clock + 20 * 60 * (4 + random.nextInt(4));
+            if (random.nextDouble() < 0.6) {
+                boolean wood = toolTier == 0;
+                job = new Job(wood ? "wood" : "cobble", wood ? 8 : 10, 0, null, clock);
+                interrupted = true;
+                say(wood ? "self.start.wood" : "self.start.stone", "", "", Priority.IMPORTANT);
+            }
+        }
+        if (prankTarget == null && prankWanted() && calm && clock >= nextPrankCheck && s.health > 0.6) {
+            for (Snapshot.Seen p : s.players) {
+                if (p.ledgeDepth < 3) continue;
+                // Решает раз в 15 секунд, пока игрок стоит на краю. Друзьям достаётся реже.
+                nextPrankCheck = clock + 20 * 15;
+                double liking = relation(p.id, p.name).affinity;
+                double chance = (0.15 + 0.35 * personality.grumpiness) * (1 - Math.max(0, liking) / 200);
+                if (random.nextDouble() < chance) {
+                    prankTarget = p.id;
+                    prankUntil = clock + 20 * 10;
+                }
+                break;
+            }
+        }
+        if (job != null && clock - job.since() > 20 * 60 * 8) jobFailed("timeout");
         UUID target = chooseCompanion(s);
         Snapshot.Seen companion = target == null ? null : s.player(target);
         if (threat.level().compareTo(ThreatDetector.Level.DANGER) >= 0 && !s.armed) {

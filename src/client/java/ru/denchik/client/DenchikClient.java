@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.renderer.entity.EntityRenderers;
 import ru.denchik.DenchikMod;
+import ru.denchik.OpenJobsPayload;
 import ru.denchik.SayPayload;
 
 public class DenchikClient implements ClientModInitializer {
@@ -18,6 +19,8 @@ public class DenchikClient implements ClientModInitializer {
         EntityRenderers.register(DenchikMod.DENCHIK, DenchikRenderer::new);
         ClientPlayNetworking.registerGlobalReceiver(SayPayload.TYPE,
                 (payload, context) -> context.client().execute(() -> Subtitles.show(payload.text(), payload.sound())));
+        ClientPlayNetworking.registerGlobalReceiver(OpenJobsPayload.TYPE,
+                (payload, context) -> context.client().execute(() -> context.client().gui.setScreen(new JobsScreen())));
         // Дисклеймер при каждом запуске игры: показывается перед первым главным меню.
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (!disclaimerShown && client.gui.screen() instanceof TitleScreen title) {

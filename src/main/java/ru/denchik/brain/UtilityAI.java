@@ -80,6 +80,28 @@ final class UtilityAI {
     }
 
     private static void helping(Brain b, Snapshot s, List<Option> out) {
+        // Просьба добыть ресурс важнее прогулок, но уступает опасности.
+        Brain.Job job = b.job();
+        boolean calm = b.threat().level() == ThreatDetector.Level.CALM;
+        if (job != null && calm && s.health > 0.3) {
+            // Свои дела уступают просьбам игрока и шуткам.
+            if (job.player() == null) add(b, out, Action.MINE, 1.2, Priority.IMPORTANT, null);
+            else add(b, out, Action.MINE, 1.5, Priority.IMPORTANT, job.player());
+        }
+        if (b.building() != null && calm && s.health > 0.3) {
+            add(b, out, Action.BUILD, 1.5, Priority.IMPORTANT, b.building());
+        }
+        // Иногда подшучивает: подталкивает игрока на краю обрыва.
+        UUID prank = b.prankTarget();
+        if (prank != null && calm) {
+            Snapshot.Seen victim = s.player(prank);
+            if (victim != null && victim.ledgeDepth >= 3) add(b, out, Action.PRANK, 1.35, Priority.IMPORTANT, prank);
+        }
+        // После задания несёт добытое тому, кто просил.
+        UUID bring = b.bringTo();
+        if (bring != null && s.hasLoot && calm && s.player(bring) != null) {
+            add(b, out, Action.DELIVER, 1.4, Priority.IMPORTANT, bring);
+        }
         // Ему что-то бросили: идёт подобрать, не дожидаясь свободной минуты.
         if (s.itemIsGift && s.itemDistance >= 0 && b.mode() != Mode.STAY
                 && b.threat().level() == ThreatDetector.Level.CALM) {
@@ -109,12 +131,26 @@ final class UtilityAI {
         if (b.mode() == Mode.STAY) add(b, out, Action.STAY, 0.6, Priority.NORMAL, c == null ? null : c.id);
         if (c == null) return;
         double d = c.distance;
+        UUID called = b.recalled();
+        if (called != null) {
+            Snapshot.Seen caller = s.player(called);
+            if (caller != null && caller.distance > 3.5) {
+                add(b, out, Action.FOLLOW, 1.8, Priority.URGENT, called);
+            } else if (caller != null) {
+                b.recallDone();
+            }
+        }
         if (b.mode() == Mode.FOLLOW) {
             // Начав догонять, не бросает на полпути.
             boolean catchingUp = b.states().action() == Action.FOLLOW && d > 4;
             if (d > b.leash(c.id) || catchingUp) {
                 add(b, out, Action.FOLLOW, 0.5 + Math.min(0.5, d / 30), Priority.IMPORTANT, c.id);
             }
+        }
+        // В броне иногда несёт караул рядом с игроком.
+        boolean idleNearby = d < 8 && b.playerIdle(c.id);
+        if (s.armor >= 3 && idleNearby && b.threat().level() == ThreatDetector.Level.CALM) {
+            add(b, out, Action.SENTRY, 0.7 + 0.05 * s.armor, Priority.NORMAL, c.id);
         }
         double liking = b.relation(c.id, c.name).affinity;
         if (b.mode() == Mode.FREE && d > 8 && liking > 30) {

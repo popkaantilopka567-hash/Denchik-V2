@@ -101,6 +101,12 @@ public final class Companion {
     private boolean urgent;
     private Action running = Action.IDLE;
     private long growthSeen = -1;
+    private MiningJob mining;
+    private int prankWait;
+    private final List<BlockPos> plan = new ArrayList<>();
+    private int planned;
+    private int placedCount;
+    private long nextPlace;
     private Vec3 trainSpot;
     private int trainTicks;
     private long trainPause;
@@ -123,6 +129,7 @@ public final class Companion {
     public Companion(MinecraftServer server) {
         this.server = server;
         this.brain = new Brain(loadLines(), new Random());
+        brain.setPranks(pranksAllowed());
         this.memoryFile = server.getWorldPath(LevelResource.ROOT).resolve("denchik_memory.properties");
         try {
             BrainStore.load(brain, memoryFile);
@@ -139,6 +146,40 @@ public final class Companion {
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             DenchikMod.LOG.error("Не удалось сделать копию памяти", e);
+        }
+    }
+
+    /** config/denchik/settings.properties: pranks=false выключает шутки. Файл создаётся при первом запуске. */
+    private static boolean sleepRule() {
+        Path file = FabricLoader.getInstance().getConfigDir().resolve("denchik").resolve("settings.properties");
+        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            java.util.Properties settings = new java.util.Properties();
+            settings.load(reader);
+            return !"false".equalsIgnoreCase(settings.getProperty("sleepNeedsDenchik", "true").trim());
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private static boolean pranksAllowed() {
+        Path file = FabricLoader.getInstance().getConfigDir().resolve("denchik").resolve("settings.properties");
+        try {
+            if (!Files.exists(file)) {
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, "# Дэнчик иногда подшучивает: подталкивает игрока на краю обрыва. true или false\n"
+                        + "pranks=true\n"
+                        + "# Без Дэнчика и второй кровати для него поспать нельзя. true или false\n"
+                        + "sleepNeedsDenchik=true\n", StandardCharsets.UTF_8);
+                return true;
+            }
+            java.util.Properties settings = new java.util.Properties();
+            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                settings.load(reader);
+            }
+            return !"false".equalsIgnoreCase(settings.getProperty("pranks", "true").trim());
+        } catch (IOException e) {
+            DenchikMod.LOG.error("Не удалось прочитать {}", file, e);
+            return true;
         }
     }
 
@@ -293,7 +334,10 @@ public final class Companion {
         noticeWorld(level);
 
         Snapshot s = new Snapshot();
-        perception.look(level, body, s, backpack.size() < BACKPACK_SIZE, ticks);
+        brain.setToolTier(toolTier());
+        if (brain.takeCraft()) craftTools();
+        perception.look(level, body, s, backpack.size() < BACKPACK_SIZE, ticks, brain.prankWanted(),
+                body.getAttributeValue(Attributes.ATTACK_DAMAGE));
         loot.removeIf(stack -> backpack.stream().noneMatch(kept -> kept == stack));
         BlockPos here = body.blockPosition();
         BlockPos flower = ticks < nextFlowerAllowed ? null : scanner.flower();
@@ -303,6 +347,7 @@ public final class Companion {
         s.armed = weaponIndex() >= 0;
         s.hasFood = foodIndex() >= 0;
         s.hasTorch = torchIndex() >= 0;
+        s.armor = wornArmor();
         s.hasLoot = !loot.isEmpty();
         s.dark = level.isDarkOutside();
         s.darkHere = level.getBrightness(LightLayer.BLOCK, here) < 4
@@ -408,6 +453,8 @@ public final class Companion {
             warned = false;
             trainSpot = null;
             trainTicks = 0;
+            prankWait = 0;
+            if (running != Action.MINE) stopDigging();
         }
         // Приседает, когда отдыхает, крадётся вместе с игроком или «здоровается» шифтом.
         boolean sneakAlong = target != null && target.isShiftKeyDown() && body.distanceTo(target) < 8
@@ -496,6 +543,10 @@ public final class Companion {
                 }
             }
             case TRAIN -> train(level);
+            case MINE -> mine(level);
+            case BUILD -> build(level);
+            case SENTRY -> sentry(target);
+            case PRANK -> prank(level, target);
             case EAT -> eat();
             case FLEE -> {
                 if (threat == null) break;
@@ -543,6 +594,360 @@ public final class Companion {
         ((ServerLevel) body.level()).sendParticles(ParticleTypes.HAPPY_VILLAGER,
                 body.getX(), body.getY() + 1.2, body.getZ(), 18, 0.5, 0.7, 0.5, 0.0);
         if (!brain.downed()) body.play(Gesture.CHEER);
+    }
+
+    /** Просьба из меню заданий. */
+    public void onJobRequest(ServerPlayer player, String resource, int amount) {
+        if (body == null || brain.downed() || !near(player, 40)) return;
+        if (resource.equals("cancel")) {
+            stopDigging();
+            brain.cancelJob();
+            mining = null;
+            return;
+        }
+        if (resource.equals("place")) {
+            startBuild(player, amount);
+            return;
+        }
+        if (!MiningJob.RESOURCES.containsKey(resource)) return;
+        boolean allowed = false;
+        for (int option : MiningJob.AMOUNTS) allowed |= option == amount;
+        if (!allowed) return;
+        if (brain.startJob(player.getUUID(), name(player), resource, amount)) {
+            mining = null;
+            urgent = true;
+            body.play(Gesture.NOD);
+        } else {
+            body.play(Gesture.SHAKE);
+        }
+    }
+
+    /** Блок, который можно спокойно поставить: твёрдый, без инвентаря и без падения. Факелы берегутся. */
+    private static boolean placeable(ItemStack stack) {
+        if (stack.isEmpty() || !(stack.getItem() instanceof net.minecraft.world.item.BlockItem item)) return false;
+        net.minecraft.world.level.block.Block block = item.getBlock();
+        if (block instanceof net.minecraft.world.level.block.EntityBlock
+                || block instanceof net.minecraft.world.level.block.FallingBlock
+                || block == Blocks.TNT) {
+            return false;
+        }
+        return block.defaultBlockState().blocksMotion();
+    }
+
+    private int placeableIndex() {
+        for (int i = 0; i < backpack.size(); i++) {
+            if (placeable(backpack.get(i))) return i;
+        }
+        return -1;
+    }
+
+    /** Просьба «поставь блоки»: линия от места, куда смотрит игрок, не больше max штук. */
+    private void startBuild(ServerPlayer player, int max) {
+        if (max < 1 || max > 64) return;
+        if (!brain.startBuild(player.getUUID(), name(player))) {
+            body.play(Gesture.SHAKE);
+            return;
+        }
+        plan.clear();
+        planned = 0;
+        placedCount = 0;
+        net.minecraft.world.phys.HitResult hit = player.pick(6.0, 1.0f, false);
+        if (hit instanceof net.minecraft.world.phys.BlockHitResult block
+                && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK
+                && block.getDirection() != net.minecraft.core.Direction.DOWN) {
+            net.minecraft.core.Direction face = block.getDirection();
+            net.minecraft.core.Direction along = face.getAxis().isHorizontal() ? face : player.getDirection();
+            BlockPos at = block.getBlockPos().relative(face);
+            int count = Math.min(max, 16);
+            for (int i = 0; i < count; i++) {
+                plan.add(at);
+                at = at.relative(along);
+            }
+        }
+        urgent = true;
+        body.play(Gesture.NOD);
+    }
+
+    private void build(ServerLevel level) {
+        if (brain.building() == null) return;
+        if (plan.isEmpty()) {
+            movement.stop();
+            brain.finishBuild(placedCount, "spot");
+            return;
+        }
+        int i = placeableIndex();
+        if (i < 0 || planned >= plan.size()) {
+            movement.stop();
+            brain.finishBuild(placedCount, placedCount == 0 ? "noblocks" : "");
+            plan.clear();
+            return;
+        }
+        BlockPos pos = plan.get(planned);
+        if (!level.getBlockState(pos).canBeReplaced() || level.getFluidState(pos).is(net.minecraft.tags.FluidTags.LAVA)) {
+            planned++;
+            return;
+        }
+        Vec3 center = Vec3.atBottomCenterOf(pos);
+        movement.look(center, 4);
+        if (body.distanceToSqr(center) > 3.5 * 3.5) {
+            movement.go(center, Movement.Gait.WALK);
+            if (movement.hopeless()) {
+                movement.stop();
+                brain.finishBuild(placedCount, placedCount == 0 ? "spot" : "");
+                plan.clear();
+            }
+            return;
+        }
+        movement.stop();
+        if (ticks < nextPlace) return;
+        net.minecraft.world.level.block.state.BlockState state = ((net.minecraft.world.item.BlockItem)
+                backpack.get(i).getItem()).getBlock().defaultBlockState();
+        if (!level.isUnobstructed(state, pos, net.minecraft.world.phys.shapes.CollisionContext.empty())) {
+            planned++; // кто-то стоит на месте, пропускает клетку
+            return;
+        }
+        nextPlace = ticks + 8;
+        body.swingForAttack(InteractionHand.MAIN_HAND);
+        level.setBlockAndUpdate(pos, state);
+        level.playSound(null, pos, state.getSoundType().getPlaceSound(),
+                net.minecraft.sounds.SoundSource.BLOCKS, 1.0f, 0.8f);
+        backpack.get(i).shrink(1);
+        if (backpack.get(i).isEmpty()) backpack.remove(i);
+        placedCount++;
+        planned++;
+    }
+
+    /** Подходит к игроку со стороны, противоположной обрыву, делает невинный вид и толкает. */
+    private void prank(ServerLevel level, ServerPlayer victim) {
+        Perception.Ledge ledge = victim == null ? null : perception.ledgeOf(victim.getUUID());
+        if (ledge == null || ledge.depth() < 3) {
+            brain.abortPrank();
+            return;
+        }
+        double sideX = body.getX() - victim.getX();
+        double sideZ = body.getZ() - victim.getZ();
+        boolean behind = sideX * ledge.dx() + sideZ * ledge.dz() < -0.3;
+        if (body.distanceTo(victim) > 2.2 || !behind) {
+            movement.look(victim, 2);
+            movement.go(victim.position().subtract(ledge.dx() * 1.3, 0, ledge.dz() * 1.3), Movement.Gait.WALK);
+            if (movement.hopeless()) {
+                brain.failed(Action.PRANK);
+                brain.abortPrank();
+            }
+            return;
+        }
+        movement.stop();
+        movement.look(victim, 2);
+        if (prankWait == 0) prankWait = 10 + body.getRandom().nextInt(15); // делает вид, что ничего не замышляет
+        if (--prankWait > 0) return;
+        prankWait = 0;
+        body.swingForAttack(InteractionHand.MAIN_HAND);
+        body.doHurtTarget(level, victim);
+        victim.knockback(0.9, -ledge.dx(), -ledge.dz());
+        event(Event.Type.PRANKED, victim, "");
+        decision = new Decision(Action.IDLE, null);
+    }
+
+    // ------------------------------------------------------------------ самостоятельное выживание
+
+    private int toolTier() {
+        int tier = 0;
+        for (ItemStack stack : backpack) {
+            if (stack.is(net.minecraft.world.item.Items.STONE_PICKAXE)) return 2;
+            if (stack.is(net.minecraft.world.item.Items.WOODEN_PICKAXE)) tier = 1;
+        }
+        return tier;
+    }
+
+    private int count(java.util.function.Predicate<ItemStack> what) {
+        int n = 0;
+        for (ItemStack stack : backpack) if (what.test(stack)) n += stack.getCount();
+        return n;
+    }
+
+    private void take(java.util.function.Predicate<ItemStack> what, int n) {
+        for (ItemStack stack : new ArrayList<>(backpack)) {
+            if (n <= 0) break;
+            if (!what.test(stack)) continue;
+            int used = Math.min(n, stack.getCount());
+            stack.shrink(used);
+            n -= used;
+            if (stack.isEmpty()) backpack.remove(stack);
+        }
+    }
+
+    /** Кладёт в рюкзак, объединяя со стопкой; если места нет, роняет под ноги. */
+    private void stash(ItemStack stack) {
+        for (ItemStack kept : backpack) {
+            if (ItemStack.isSameItemSameComponents(kept, stack)) {
+                int room = kept.getMaxStackSize() - kept.getCount();
+                int moved = Math.min(room, stack.getCount());
+                kept.grow(moved);
+                stack.shrink(moved);
+            }
+        }
+        if (stack.isEmpty()) return;
+        if (backpack.size() < BACKPACK_SIZE) backpack.add(stack);
+        else perception.ignore(body.spawnAtLocation((ServerLevel) body.level(), stack));
+    }
+
+    private static boolean isLog(ItemStack stack) {
+        return path(stack).endsWith("_log");
+    }
+
+    private static boolean isCobble(ItemStack stack) {
+        return stack.is(net.minecraft.world.item.Items.COBBLESTONE) || stack.is(net.minecraft.world.item.Items.COBBLED_DEEPSLATE);
+    }
+
+    /** Мастерит инструменты из добытого: сначала деревянные, потом каменные. Рецепты зашиты в код. */
+    private void craftTools() {
+        if (body == null) return;
+        net.minecraft.world.item.Item[] wood = {net.minecraft.world.item.Items.WOODEN_PICKAXE,
+                net.minecraft.world.item.Items.WOODEN_SWORD, net.minecraft.world.item.Items.WOODEN_AXE,
+                net.minecraft.world.item.Items.WOODEN_SHOVEL};
+        net.minecraft.world.item.Item[] stone = {net.minecraft.world.item.Items.STONE_PICKAXE,
+                net.minecraft.world.item.Items.STONE_SWORD, net.minecraft.world.item.Items.STONE_AXE,
+                net.minecraft.world.item.Items.STONE_SHOVEL};
+        int[] planksCost = {3, 2, 3, 1};
+        int[] sticksCost = {2, 1, 2, 1};
+        int made = 0;
+        boolean stoneTier = toolTier() == 1 && count(Companion::isCobble) >= 3;
+        net.minecraft.world.item.Item[] set = stoneTier ? stone : wood;
+        for (int i = 0; i < set.length; i++) {
+            if (count(s -> s.is(set[i])) > 0) continue;
+            // Материал: доски или булыжник, палки из досок.
+            if (stoneTier ? count(Companion::isCobble) < planksCost[i] : false) continue;
+            if (!makeSticks(sticksCost[i])) continue;
+            if (stoneTier) {
+                take(Companion::isCobble, planksCost[i]);
+            } else if (!makePlanks(planksCost[i])) {
+                continue;
+            } else {
+                take(s -> s.is(net.minecraft.world.item.Items.OAK_PLANKS), planksCost[i]);
+            }
+            take(s -> s.is(net.minecraft.world.item.Items.STICK), sticksCost[i]);
+            stash(new ItemStack(set[i]));
+            made++;
+        }
+        if (made == 0) return;
+        body.play(Gesture.CHEER);
+        equipWeapon();
+        brain.onEvent(Event.world(Event.Type.CRAFTED, stoneTier ? "stone" : "wood"));
+    }
+
+    private boolean makePlanks(int need) {
+        int have = count(s -> s.is(net.minecraft.world.item.Items.OAK_PLANKS));
+        while (have < need && count(Companion::isLog) > 0) {
+            take(Companion::isLog, 1);
+            stash(new ItemStack(net.minecraft.world.item.Items.OAK_PLANKS, 4));
+            have += 4;
+        }
+        return have >= need;
+    }
+
+    /** Палки: 2 доски дают 4 палки. */
+    private boolean makeSticks(int need) {
+        int have = count(s -> s.is(net.minecraft.world.item.Items.STICK));
+        while (have < need) {
+            if (!makePlanks(2)) return false;
+            take(s -> s.is(net.minecraft.world.item.Items.OAK_PLANKS), 2);
+            stash(new ItemStack(net.minecraft.world.item.Items.STICK, 4));
+            have += 4;
+        }
+        return true;
+    }
+
+    private void stopDigging() {
+        if (mining != null && mining.target != null && body != null) {
+            ((ServerLevel) body.level()).destroyBlockProgress(body.getId(), mining.target, -1);
+            mining.dig = 0;
+        }
+    }
+
+    /** Добыча по просьбе: ищет ближайший блок, подходит, копает и подбирает выпавшее. */
+    private void mine(ServerLevel level) {
+        Brain.Job job = brain.job();
+        if (job == null) {
+            stopDigging();
+            mining = null;
+            return;
+        }
+        if (mining == null || !mining.resource.equals(job.resource())) mining = new MiningJob(job.resource());
+        if (backpack.size() >= BACKPACK_SIZE) {
+            brain.jobFailed("full");
+            mining = null;
+            return;
+        }
+        // Сразу после удара собирает выпавшее.
+        if (ticks < mining.collectUntil) {
+            ItemEntity drop = null;
+            for (ItemEntity item : perception.nearbyItems()) {
+                if (item.isRemoved() || body.distanceTo(item) > 7
+                        || perception.claim(body, item, ticks) == Perception.Claim.NONE) continue;
+                if (drop == null || body.distanceToSqr(item) < body.distanceToSqr(drop)) drop = item;
+            }
+            if (drop != null) {
+                movement.look(drop, 2);
+                if (body.distanceTo(drop) > 1.0) movement.go(drop.position(), Movement.Gait.WALK);
+                return;
+            }
+        }
+        if (!mining.find(level, body.blockPosition())) {
+            if (!mining.exhausted) {
+                movement.stop();
+                return;
+            }
+            // Рядом ничего нет: уходит искать дальше, всего четыре попытки.
+            if (mining.rounds >= 3) {
+                brain.jobFailed("none");
+                mining = null;
+                return;
+            }
+            if (mining.roam == null) {
+                mining.roam = LandRandomPos.getPos(body, 16, 6);
+                if (mining.roam == null) {
+                    mining.nextRound();
+                    return;
+                }
+            }
+            movement.go(mining.roam, Movement.Gait.WALK);
+            movement.glanceAround(level, true);
+            if (body.distanceToSqr(mining.roam) < 4 || movement.hopeless()) mining.nextRound();
+            return;
+        }
+        Vec3 center = Vec3.atCenterOf(mining.target);
+        boolean close = body.getEyePosition().distanceToSqr(center) < 4.2 * 4.2 && mining.canSee(level, body);
+        if (!close) {
+            movement.look(center, 2);
+            movement.go(Vec3.atBottomCenterOf(mining.stand), Movement.Gait.WALK);
+            if (movement.hopeless()) mining.reject();
+            return;
+        }
+        movement.stop();
+        movement.look(center, 2);
+        if (mining.dig == 0) {
+            float hardness = level.getBlockState(mining.target).getDestroySpeed(level, mining.target);
+            mining.need = Math.max(12, Math.min(100, (int) (hardness * 14)));
+        }
+        mining.dig++;
+        if (mining.dig % 6 == 1) body.swingForAttack(InteractionHand.MAIN_HAND);
+        level.destroyBlockProgress(body.getId(), mining.target, Math.min(9, mining.dig * 10 / mining.need));
+        if (mining.dig < mining.need) return;
+        level.destroyBlockProgress(body.getId(), mining.target, -1);
+        // Выпадает то, что дала бы настоящая кирка: у заданий игрока железная, у самостоятельных — его собственная.
+        net.minecraft.world.item.ItemStack tool = job.player() != null
+                ? new ItemStack(net.minecraft.world.item.Items.IRON_PICKAXE)
+                : toolTier() >= 2 ? new ItemStack(net.minecraft.world.item.Items.STONE_PICKAXE)
+                : toolTier() == 1 ? new ItemStack(net.minecraft.world.item.Items.WOODEN_PICKAXE) : ItemStack.EMPTY;
+        net.minecraft.world.level.block.state.BlockState broken = level.getBlockState(mining.target);
+        net.minecraft.world.level.block.entity.BlockEntity entity = level.getBlockEntity(mining.target);
+        level.destroyBlock(mining.target, false, body);
+        net.minecraft.world.level.block.Block.dropResources(broken, level, mining.target, entity, body, tool);
+        mining.done();
+        mining.collectUntil = ticks + 50;
+        brain.onEvent(Event.world(Event.Type.MINED, job.resource()));
+        brain.jobProgress(1);
+        urgent = true;
     }
 
     /** Тренировка: бегает по кругу и машет рукой, как будто бьёт невидимого врага. */
@@ -847,6 +1252,7 @@ public final class Companion {
         else item.setItem(rest);
         if (perception.wantedItem == item) perception.wantedItem = null;
         equipWeapon();
+        equipArmor();
         reactToItem(sample, id, giver);
         urgent = true;
         return true;
@@ -908,6 +1314,76 @@ public final class Companion {
                 && !id.equals("poisonous_potato") && !id.equals("pufferfish") && !id.equals("chorus_fruit");
     }
 
+    // ------------------------------------------------------------------ броня
+
+    private static final EquipmentSlot[] ARMOR_SLOTS =
+            {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+
+    /** Слот, в который идёт предмет, или null, если это не броня. */
+    private static EquipmentSlot armorSlot(ItemStack stack) {
+        String name = path(stack);
+        if (name.endsWith("_helmet")) return EquipmentSlot.HEAD;
+        if (name.endsWith("_chestplate")) return EquipmentSlot.CHEST;
+        if (name.endsWith("_leggings")) return EquipmentSlot.LEGS;
+        if (name.endsWith("_boots")) return EquipmentSlot.FEET;
+        return null;
+    }
+
+    private static int armorRank(ItemStack stack) {
+        if (stack.isEmpty()) return 0;
+        String name = path(stack);
+        if (name.startsWith("netherite")) return 6;
+        if (name.startsWith("diamond")) return 5;
+        if (name.startsWith("iron")) return 4;
+        if (name.startsWith("chainmail") || name.startsWith("copper")) return 3;
+        if (name.startsWith("golden") || name.startsWith("turtle")) return 2;
+        return 1;
+    }
+
+    private int wornArmor() {
+        if (body == null) return 0;
+        int n = 0;
+        for (EquipmentSlot slot : ARMOR_SLOTS) if (!body.getItemBySlot(slot).isEmpty()) n++;
+        return n;
+    }
+
+    /** Надевает лучшую броню из рюкзака; снятая возвращается в рюкзак. */
+    private void equipArmor() {
+        if (body == null || brain.downed()) return;
+        boolean changed = false;
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            int best = -1;
+            for (int i = 0; i < backpack.size(); i++) {
+                ItemStack stack = backpack.get(i);
+                if (armorSlot(stack) != slot) continue;
+                if (best < 0 || armorRank(stack) > armorRank(backpack.get(best))) best = i;
+            }
+            if (best < 0) continue;
+            ItemStack worn = body.getItemBySlot(slot);
+            if (armorRank(backpack.get(best)) <= armorRank(worn)) continue;
+            ItemStack wear = backpack.remove(best);
+            body.setItemSlot(slot, wear);
+            body.setDropChance(slot, 0.0f);
+            if (!worn.isEmpty()) stash(worn.copy());
+            changed = true;
+        }
+        if (!changed) return;
+        body.play(Gesture.CHEER);
+        brain.onEvent(Event.world(Event.Type.ARMORED, String.valueOf(wornArmor())));
+    }
+
+    /** Караул: стоит рядом с игроком и медленно оглядывает местность. */
+    private void sentry(ServerPlayer target) {
+        if (target == null) return;
+        if (body.distanceTo(target) > 3.5) {
+            movement.go(target.position(), Movement.Gait.WALK);
+            return;
+        }
+        movement.stop();
+        double angle = ticks / 45.0;
+        movement.look(body.position().add(Math.cos(angle) * 8, 1.6, Math.sin(angle) * 8), 6);
+    }
+
     private void equipWeapon() {
         if (body == null) return;
         int i = weaponIndex();
@@ -933,6 +1409,13 @@ public final class Companion {
         ServerLevel level = (ServerLevel) at.level();
         for (ItemStack stack : backpack) perception.ignore(at.spawnAtLocation(level, stack));
         backpack.clear();
+        if (body != null) {
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                ItemStack worn = body.getItemBySlot(slot);
+                if (!worn.isEmpty()) perception.ignore(at.spawnAtLocation(level, worn.copy()));
+                body.setItemSlot(slot, ItemStack.EMPTY);
+            }
+        }
         loot.clear();
         equipWeapon();
     }
@@ -944,6 +1427,17 @@ public final class Companion {
         movement.look(player, 40);
         ItemStack held = player.getMainHandItem();
         String item = path(held);
+        if (item.endsWith("_pickaxe") && player.isShiftKeyDown()) {
+            // Shift + ПКМ киркой: открыть меню заданий.
+            if (brain.relation(player.getUUID(), name(player)).affinity >= -15
+                    && ServerPlayNetworking.canSend(player, OpenJobsPayload.TYPE)) {
+                ServerPlayNetworking.send(player, new OpenJobsPayload());
+                body.play(Gesture.NOD);
+            } else {
+                body.play(Gesture.SHAKE);
+            }
+            return;
+        }
         boolean gift = isWeapon(held) || isGoodFood(held) || GIFTS.contains(item);
         if (held.isEmpty() || (!gift && !(item.equals("stick") && player.isShiftKeyDown()))) {
             // Пустая рука или не подарок: гладит. Shift + пустая рука переключает режим.
@@ -1032,6 +1526,79 @@ public final class Companion {
         else if (held.getItem() instanceof net.minecraft.world.item.BlockItem && !player.isSpectator()) {
             event(Event.Type.PLAYER_PLACED, player, item);
         }
+    }
+
+    private static final int BED_RADIUS = 8;
+
+    /**
+     * Спать можно, только если Дэнчик рядом (до 20 блоков) и для него есть вторая свободная кровать
+     * в 8 блоках от вашей. Вызывается, когда игрок уже лёг: если нельзя, он сразу встаёт.
+     */
+    public boolean allowSleep(ServerPlayer player, BlockPos pos) {
+        if (!sleepRule()) return true;
+        ServerLevel level = (ServerLevel) player.level();
+        if (body == null || brain.downed() || !body.isAlive() || !near(player, 20)) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                    "Без Дэнчика не уснуть: он должен быть рядом."));
+            return false;
+        }
+        BlockPos own = bedHead(level, pos);
+        for (BlockPos check : BlockPos.betweenClosed(pos.offset(-BED_RADIUS, -3, -BED_RADIUS),
+                pos.offset(BED_RADIUS, 3, BED_RADIUS))) {
+            net.minecraft.world.level.block.state.BlockState state = level.getBlockState(check);
+            if (!(state.getBlock() instanceof net.minecraft.world.level.block.BedBlock)) continue;
+            if (state.getValue(net.minecraft.world.level.block.BedBlock.PART)
+                    != net.minecraft.world.level.block.state.properties.BedPart.HEAD) continue;
+            if (check.equals(own) || state.getValue(net.minecraft.world.level.block.BedBlock.OCCUPIED)) continue;
+            return true;
+        }
+        player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                "Дэнчику нужна своя кровать рядом (не дальше 8 блоков)."));
+        event(Event.Type.BED_NEEDED, player, "");
+        return false;
+    }
+
+    /** Изголовье кровати, на которой лежит игрок. */
+    private static BlockPos bedHead(ServerLevel level, BlockPos pos) {
+        net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos);
+        if (state.getBlock() instanceof net.minecraft.world.level.block.BedBlock
+                && state.getValue(net.minecraft.world.level.block.BedBlock.PART)
+                == net.minecraft.world.level.block.state.properties.BedPart.FOOT) {
+            return pos.relative(state.getValue(net.minecraft.world.level.block.BedBlock.FACING));
+        }
+        return pos;
+    }
+
+    /** Команда /denchik вернись: Дэнчик бежит к игроку. Возвращает ответ для чата. */
+    public net.minecraft.network.chat.Component recall(ServerPlayer player) {
+        net.minecraft.network.chat.Component text;
+        if (body == null) {
+            respawn(player);
+            if (body == null) {
+                return net.minecraft.network.chat.Component.literal("Дэнчика не удалось найти. Попробуйте ещё раз чуть позже.");
+            }
+            brain.recall(player.getUUID(), name(player));
+            text = net.minecraft.network.chat.Component.literal("Дэнчик вас услышал и вернулся к вам. " + where());
+        } else if (brain.downed()) {
+            return net.minecraft.network.chat.Component.literal("Дэнчик без сознания и не может идти. Он лежит здесь: "
+                    + where());
+        } else if (!brain.recall(player.getUUID(), name(player))) {
+            return net.minecraft.network.chat.Component.literal("Дэнчик вас услышал, но идти к вам не хочет. Он сейчас здесь: "
+                    + where());
+        } else {
+            text = net.minecraft.network.chat.Component.literal("Дэнчик вас услышал и идет к вам. " + where());
+            urgent = true;
+            body.play(Gesture.WAVE);
+        }
+        return text;
+    }
+
+    private String where() {
+        if (body == null) return "";
+        BlockPos at = body.blockPosition();
+        String dimension = body.level().dimension() == Level.NETHER ? "the_nether"
+                : body.level().dimension() == Level.END ? "the_end" : "overworld";
+        return "(" + at.getX() + ", " + at.getY() + ", " + at.getZ() + ", " + dimension + ")";
     }
 
     public void onPlayerSleep(ServerPlayer player) {
@@ -1133,6 +1700,7 @@ public final class Companion {
             case HIT_ME, WOKEN -> Gesture.ANGRY;
             case PLAYER_DANGEROUS_ITEM, PLAYER_HIT_ANIMAL -> Gesture.SHAKE;
             case PLAYER_SLEEP -> Gesture.NOD;
+            case PRANKED -> Gesture.CHEER;
             case PLAYER_DIED -> liking < -15 ? Gesture.CHEER : Gesture.FACEPALM;
             default -> null;
         };

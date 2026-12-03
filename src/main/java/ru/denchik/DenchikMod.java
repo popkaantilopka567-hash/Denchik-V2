@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -49,6 +50,24 @@ public class DenchikMod implements ModInitializer {
                         .build(key));
         FabricDefaultAttributeRegistry.register(DENCHIK, DenchikEntity.createDenchikAttributes());
         PayloadTypeRegistry.clientboundPlay().register(SayPayload.TYPE, SayPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(OpenJobsPayload.TYPE, OpenJobsPayload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(JobPayload.TYPE, JobPayload.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(JobPayload.TYPE, (payload, context) -> {
+            if (companion != null) companion.onJobRequest(context.player(), payload.resource(), payload.amount());
+        });
+
+        net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> {
+            for (String word : new String[] {"вернись", "return"}) {
+                dispatcher.register(net.minecraft.commands.Commands.literal("denchik")
+                        .then(net.minecraft.commands.Commands.literal(word).executes(context -> {
+                            net.minecraft.server.level.ServerPlayer player = context.getSource().getPlayerOrException();
+                            if (companion == null) return 0;
+                            net.minecraft.network.chat.Component answer = companion.recall(player);
+                            context.getSource().sendSuccess(() -> answer, false);
+                            return 1;
+                        })));
+            }
+        });
 
         // До загрузки миров, чтобы не пропустить события о появлении сущностей.
         ServerLifecycleEvents.SERVER_STARTING.register(server -> companion = new Companion(server));
@@ -96,7 +115,12 @@ public class DenchikMod implements ModInitializer {
             return InteractionResult.PASS;
         });
         EntitySleepEvents.START_SLEEPING.register((entity, pos) -> {
-            if (companion != null && entity instanceof ServerPlayer player) companion.onPlayerSleep(player);
+            if (!(entity instanceof ServerPlayer player)) return;
+            if (companion != null && !companion.allowSleep(player, pos)) {
+                player.stopSleepInBed(true, true);
+                return;
+            }
+            if (companion != null) companion.onPlayerSleep(player);
         });
         UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
             if (!(entity instanceof DenchikEntity) || hand != InteractionHand.MAIN_HAND || player.isSpectator()) {

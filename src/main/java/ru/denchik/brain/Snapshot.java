@@ -11,6 +11,8 @@ public final class Snapshot {
     public boolean armed;
     public boolean hasFood;
     public boolean hasTorch;
+    /** Сколько предметов брони надето (0–4). */
+    public int armor;
     /** Есть собранные вещи, которые можно отнести игроку. */
     public boolean hasLoot;
     public boolean dark;
@@ -42,6 +44,10 @@ public final class Snapshot {
         public boolean needsFood;
         /** Чем занят игрок: sneaking, sprinting, swimming, burning, riding, gliding или пусто. */
         public String doing = "";
+        /** Обрыв рядом: глубина падения в блоках (0 — безопасно) и направление к нему. */
+        public int ledgeDepth;
+        public double ledgeX;
+        public double ledgeZ;
         public Seen(UUID id, String name, double distance) {
             this.id = id;
             this.name = name;

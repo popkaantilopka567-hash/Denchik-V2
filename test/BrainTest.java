@@ -44,7 +44,9 @@ public class BrainTest {
     }
 
     static Brain brain(int seed) {
-        return new Brain(lines, new Random(seed));
+        Brain b = new Brain(lines, new Random(seed));
+        b.setToolTier(2); // у обычных тестов инструменты уже есть, самостоятельных походов нет
+        return b;
     }
 
     static void items() {
@@ -129,6 +131,130 @@ public class BrainTest {
         check(trained, "chooses to train on its own");
     }
 
+    static void jobs() {
+        Brain br = brain(31);
+        br.think(snap(100, A, 3));
+        check(br.startJob(A, "Vasya", "stone", 8), "accepts a job");
+        check(br.job() != null && br.job().amount() == 8, "job is stored");
+        check(br.think(snap(110, A, 3)).action() == Action.MINE, "mines when asked");
+        br.jobProgress(7);
+        check(br.job() != null && br.job().done() == 7, "progress counts");
+        br.jobProgress(1);
+        check(br.job() == null, "job finishes");
+        check(A.equals(br.bringTo()), "brings the loot to the requester");
+        Snapshot loaded = snap(130, A, 3);
+        loaded.hasLoot = true;
+        check(br.think(loaded).action() == Action.DELIVER, "delivers what he mined");
+        Brain enemy = brain(32);
+        enemy.think(snap(100, A, 3));
+        for (int i = 0; i < 6; i++) enemy.relation(A, "Vasya").change(-20, -5);
+        check(!enemy.startJob(A, "Vasya", "coal", 8), "refuses someone he dislikes");
+        Brain cancel = brain(33);
+        cancel.think(snap(100, A, 3));
+        cancel.startJob(A, "Vasya", "iron", 16);
+        cancel.cancelJob();
+        check(cancel.job() == null, "cancelled");
+        Brain failing = brain(34);
+        failing.think(snap(100, A, 3));
+        failing.startJob(A, "Vasya", "diamond", 8);
+        failing.jobFailed("none");
+        check(failing.job() == null, "failed job is dropped");
+    }
+
+    static void pranks() {
+        Brain br = brain(41);
+        br.setToolTier(2);
+        Action got = null;
+        for (long t = 20 * 130; t < 20 * 130 + 20 * 200 && got != Action.PRANK; t += 10) {
+            Snapshot s = snap(t, A, 3);
+            s.players.get(0).ledgeDepth = 6;
+            s.players.get(0).ledgeX = 1;
+            got = br.think(s).action();
+        }
+        check(got == Action.PRANK, "pranks a player standing on a ledge");
+        br.onEvent(new Event(Event.Type.PRANKED, A, "Vasya", ""));
+        check(br.prankTarget() == null && !br.prankWanted(), "rests after a prank");
+        Brain calm = brain(42);
+        for (long t = 20 * 130; t < 20 * 130 + 20 * 600; t += 10) {
+            check(calm.think(snap(t, A, 3)).action() != Action.PRANK, "no prank without a ledge");
+        }
+        Brain off = brain(43);
+        off.setPranks(false);
+        for (long t = 20 * 130; t < 20 * 130 + 20 * 600; t += 10) {
+            Snapshot s = snap(t, A, 3);
+            s.players.get(0).ledgeDepth = 6;
+            check(off.think(s).action() != Action.PRANK, "no prank when disabled");
+        }
+    }
+
+    static void building() {
+        Brain br = brain(51);
+        check(br.startBuild(A, "Vasya"), "accepts a build request");
+        Action got = br.think(snap(20 * 130, A, 3)).action();
+        check(got == Action.BUILD, "builds on request, got " + got);
+        br.finishBuild(5, "");
+        check(br.building() == null, "build finished");
+        Brain br2 = brain(52);
+        br2.startBuild(A, "Vasya");
+        br2.cancelJob();
+        check(br2.building() == null, "build cancelled");
+    }
+
+    static void survival() {
+        Brain br = brain(61);
+        br.setToolTier(0);
+        Action got = null;
+        long started = 0;
+        for (long t = 20 * 100; t < 20 * 100 + 20 * 3000 && br.job() == null; t += 10) {
+            br.think(snap(t, A, 30));
+            started = t;
+        }
+        check(br.job() != null && br.job().player() == null && br.job().resource().equals("wood"),
+                "goes for wood on its own");
+        Action self = null; for (int k = 0; k < 30; k++) { self = br.think(snap(started + 10 + k * 10, A, 30)).action(); if (self == Action.MINE) break; }
+        check(self == Action.MINE, "mines on its own, got " + self);
+        br.jobProgress(8);
+        check(br.job() == null && br.takeCraft() && !br.takeCraft(), "asks to craft once after wood");
+        br.setToolTier(1);
+        Brain two = brain(62);
+        two.setToolTier(1);
+        for (long t = 20 * 100; t < 20 * 100 + 20 * 3000 && two.job() == null; t += 10) two.think(snap(t, A, 30));
+        check(two.job() != null && two.job().resource().equals("cobble"), "then goes for stone");
+        Brain done = brain(63);
+        done.setToolTier(2);
+        for (long t = 20 * 100; t < 20 * 100 + 20 * 3000; t += 10) {
+            done.think(snap(t, A, 30));
+            check(done.job() == null, "no more self jobs with stone tools");
+        }
+    }
+
+    static void recall() {
+        Brain br = brain(71);
+        br.cycleMode(A, "Vasya");
+        br.cycleMode(A, "Vasya"); // STAY или FREE
+        check(br.recall(A, "Vasya"), "accepts recall");
+        check(br.mode() == Mode.FOLLOW, "recall switches to follow");
+        Action got = br.think(snap(20 * 200, A, 60)).action();
+        check(got == Action.FOLLOW, "runs to the caller, got " + got);
+        br.think(snap(20 * 201, A, 2));
+        check(br.recalled() == null, "recall ends when he arrives");
+    }
+
+    static void armor() {
+        Brain br = brain(81);
+        boolean sentry = false;
+        for (long t = 0; t < 20 * 900; t += 10) {
+            Snapshot s = snap(t, A, 4);
+            s.armor = 4;
+            if (br.think(s).action() == Action.SENTRY) sentry = true;
+        }
+        check(sentry, "stands guard when armored");
+        Brain bare = brain(82);
+        for (long t = 0; t < 20 * 900; t += 10) {
+            check(bare.think(snap(t, A, 4)).action() != Action.SENTRY, "no guard without armor");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         lines = Lines.load(Files.newBufferedReader(Path.of("src/main/resources/assets/denchik/lines.txt")));
 
@@ -145,6 +271,12 @@ public class BrainTest {
         items();
         retaliation();
         growth();
+        jobs();
+        pranks();
+        building();
+        survival();
+        recall();
+        armor();
 
         // Threat Detector
         check(assess(true, 1).level() == ThreatDetector.Level.CALM, "no mobs calm");

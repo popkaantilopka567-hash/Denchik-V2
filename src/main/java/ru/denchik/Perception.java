@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -66,6 +67,54 @@ final class Perception {
     }
 
     private final Map<Integer, Engaged> engaged = new HashMap<>();
+
+    /** Обрыв рядом с игроком: направление к нему и глубина падения (0 — нет или опасно). */
+    record Ledge(long at, double dx, double dz, int depth) {
+    }
+
+    private final Map<UUID, Ledge> ledges = new HashMap<>();
+
+    Ledge ledgeOf(UUID player) {
+        return ledges.get(player);
+    }
+
+    private static boolean open(ServerLevel level, BlockPos pos) {
+        return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty() && level.getFluidState(pos).isEmpty();
+    }
+
+    /**
+     * Ищет в восьми направлениях пропасть глубиной 3–12 блоков, куда игрок упадёт и выживет:
+     * после удара и падения у него должно остаться не меньше 6 здоровья, внизу не лава.
+     */
+    private Ledge scanLedge(ServerLevel level, ServerPlayer p, double hitDamage, long ticks) {
+        Ledge none = new Ledge(ticks, 0, 0, 0);
+        if (!p.onGround() || p.isPassenger() || p.isSwimming() || p.hasInfiniteMaterials() || p.isSpectator()) {
+            return none;
+        }
+        Ledge best = none;
+        for (int i = 0; i < 8; i++) {
+            double angle = i * Math.PI / 4;
+            double dx = Math.cos(angle);
+            double dz = Math.sin(angle);
+            BlockPos edge = BlockPos.containing(p.getX() + dx * 1.4, p.getY(), p.getZ() + dz * 1.4);
+            if (!open(level, edge) || !open(level, edge.above())) continue;
+            int depth = 0;
+            BlockPos cur = edge.below();
+            while (depth <= 12 && open(level, cur)) {
+                depth++;
+                cur = cur.below();
+            }
+            if (depth < 3 || depth > 12) continue;
+            boolean lava = level.getFluidState(cur).is(net.minecraft.tags.FluidTags.LAVA)
+                    || level.getFluidState(cur.above()).is(net.minecraft.tags.FluidTags.LAVA);
+            if (lava) continue;
+            boolean water = !level.getFluidState(cur).isEmpty();
+            double fall = water ? 0 : Math.max(0, depth - 3);
+            if (p.getHealth() - hitDamage - fall < 6) continue;
+            if (depth > best.depth()) best = new Ledge(ticks, dx, dz, depth);
+        }
+        return best;
+    }
 
     ItemEntity wantedItem;
     LivingEntity interest;
@@ -182,7 +231,8 @@ final class Perception {
     }
 
     /** Заполняет в снимке игроков, угрозы, предметы и интересные существа. */
-    void look(ServerLevel level, DenchikEntity body, Snapshot s, boolean canCarry, long ticks) {
+    void look(ServerLevel level, DenchikEntity body, Snapshot s, boolean canCarry, long ticks,
+              boolean scanLedges, double hitDamage) {
         List<ServerPlayer> players = new ArrayList<>();
         for (ServerPlayer player : level.players()) {
             double distance = body.distanceTo(player);
@@ -204,6 +254,16 @@ final class Perception {
                 moving.put(id, before != null && before.distanceToSqr(player.position()) > 0.2);
             }
             seen.moving = moving.getOrDefault(id, false);
+            if (scanLedges) {
+                Ledge ledge = ledges.get(id);
+                if (ledge == null || ticks - ledge.at() >= 16) {
+                    ledge = scanLedge(level, player, hitDamage, ticks);
+                    ledges.put(id, ledge);
+                }
+                seen.ledgeDepth = ledge.depth();
+                seen.ledgeX = ledge.dx();
+                seen.ledgeZ = ledge.dz();
+            }
             s.players.add(seen);
         }
 

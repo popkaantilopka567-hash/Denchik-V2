@@ -15,6 +15,10 @@ public enum Action {
     COLLECT(State.ACTIVITY, 60, 120),
     FLOWER(State.ACTIVITY, 80, 140),
     TRAIN(State.ACTIVITY, 200, 400),
+    MINE(State.HELPING, 0, 0),
+    PRANK(State.ACTIVITY, 20, 240),
+    BUILD(State.HELPING, 0, 0),
+    SENTRY(State.ACTIVITY, 300, 700),
 
     REST(State.RESTING, 200, 400),
 
