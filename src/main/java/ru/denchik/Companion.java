@@ -631,7 +631,20 @@ public final class Companion {
                 || block == Blocks.TNT) {
             return false;
         }
-        return block.defaultBlockState().blocksMotion();
+        // Только обычные строительные блоки, судя по названию: так не нужно проверять форму блока.
+        String name = BuiltInRegistries.BLOCK.getKey(block).getPath();
+        for (String bad : new String[] {"torch", "sign", "door", "button", "pressure", "rail", "carpet", "flower",
+                "sapling", "lever", "ladder", "vine", "banner", "bed", "head", "skull", "pane", "bars", "fence",
+                "wall_", "trapdoor", "candle", "lantern", "chain", "plate", "glass_pane", "farmland", "leaves",
+                "grass", "fern", "mushroom", "coral", "pot", "cake", "web", "fire", "portal", "spawner", "anvil"}) {
+            if (name.contains(bad)) return false;
+        }
+        for (String good : new String[] {"stone", "planks", "_log", "_wood", "brick", "dirt", "cobble", "deepslate",
+                "concrete", "terracotta", "granite", "diorite", "andesite", "tuff", "sandstone", "obsidian",
+                "netherrack", "blackstone", "basalt", "wool", "glass", "slab", "stairs", "block", "ore"}) {
+            if (name.contains(good)) return true;
+        }
+        return false;
     }
 
     private int placeableIndex() {
@@ -743,7 +756,7 @@ public final class Companion {
         prankWait = 0;
         body.swingForAttack(InteractionHand.MAIN_HAND);
         body.doHurtTarget(level, victim);
-        victim.knockback(0.9, -ledge.dx(), -ledge.dz());
+        victim.push(ledge.dx() * 0.6, 0.2, ledge.dz() * 0.6); // толчок в сторону обрыва
         event(Event.Type.PRANKED, victim, "");
         decision = new Decision(Action.IDLE, null);
     }
