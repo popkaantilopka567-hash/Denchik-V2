@@ -827,7 +827,8 @@ public final class Companion {
         boolean stoneTier = toolTier() == 1 && count(Companion::isCobble) >= 3;
         net.minecraft.world.item.Item[] set = stoneTier ? stone : wood;
         for (int i = 0; i < set.length; i++) {
-            if (count(s -> s.is(set[i])) > 0) continue;
+            net.minecraft.world.item.Item wanted = set[i];
+            if (count(s -> s.is(wanted)) > 0) continue;
             // Материал: доски или булыжник, палки из досок.
             if (stoneTier ? count(Companion::isCobble) < planksCost[i] : false) continue;
             if (!makeSticks(sticksCost[i])) continue;
