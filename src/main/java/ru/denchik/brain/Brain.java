@@ -412,6 +412,17 @@ public final class Brain {
         return true;
     }
 
+    /** Мировая: нейтральное отношение, обиды и злость забыты. Для команды /denchik помириться. */
+    public void reconcile(UUID id, String name) {
+        Relationship r = relation(id, name);
+        r.affinity = Math.max(r.affinity, 5);
+        r.trust = Math.max(r.trust, 30);
+        if (id.equals(grudge)) grudge = null;
+        if (id.equals(avenging)) avenging = null;
+        feel(Emotion.ANGER, -100);
+        interrupted = true;
+    }
+
     /** Убирает уже приготовленные реплики: когда о действии рассказывает нейросеть, готовая фраза не нужна. */
     public void clearSpeech() {
         speech.clear();

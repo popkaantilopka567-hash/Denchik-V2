@@ -76,6 +76,16 @@ public class DenchikMod implements ModInitializer {
                             return 1;
                         })));
             }
+            for (String word : new String[] {"помириться", "reconcile"}) {
+                dispatcher.register(net.minecraft.commands.Commands.literal("denchik")
+                        .then(net.minecraft.commands.Commands.literal(word).executes(context -> {
+                            net.minecraft.server.level.ServerPlayer player = context.getSource().getPlayerOrException();
+                            if (companion == null) return 0;
+                            net.minecraft.network.chat.Component answer = companion.reconcile(player);
+                            context.getSource().sendSuccess(() -> answer, false);
+                            return 1;
+                        })));
+            }
             for (String word : new String[] {"вернись", "return"}) {
                 dispatcher.register(net.minecraft.commands.Commands.literal("denchik")
                         .then(net.minecraft.commands.Commands.literal(word).executes(context -> {

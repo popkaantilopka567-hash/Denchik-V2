@@ -1954,6 +1954,14 @@ public final class Companion {
         }
     }
 
+    /** Команда /denchik помириться: Дэнчик прощает обиды и снова слушается. */
+    public net.minecraft.network.chat.Component reconcile(ServerPlayer player) {
+        if (body == null) return net.minecraft.network.chat.Component.literal("Дэнчика сейчас нет в мире.");
+        brain.reconcile(player.getUUID(), name(player));
+        save();
+        return net.minecraft.network.chat.Component.literal("Дэнчик остыл и больше на вас не злится.");
+    }
+
     private void endCommands() {
         guardUntil = 0;
         sweepUntil = 0;
