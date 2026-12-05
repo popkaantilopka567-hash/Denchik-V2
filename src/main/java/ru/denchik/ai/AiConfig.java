@@ -28,6 +28,7 @@ public final class AiConfig {
     public final double fishSpeed;
     public final double voiceVolume;
     public final boolean pranks;
+    public final boolean scriptedLines;
     public final boolean sleepNeedsDenchik;
 
     private static volatile AiConfig current;
@@ -48,6 +49,7 @@ public final class AiConfig {
         fishModel = p.getProperty("fishModel", "").trim();
         fishSpeed = number(p, "fishSpeed", 1.0, 0.5, 2.0);
         voiceVolume = number(p, "voiceVolume", 1.0, 0, 2);
+        scriptedLines = !"false".equalsIgnoreCase(p.getProperty("scriptedLines", "true").trim());
         pranks = !"false".equalsIgnoreCase(p.getProperty("pranks", "true").trim());
         sleepNeedsDenchik = !"false".equalsIgnoreCase(p.getProperty("sleepNeedsDenchik", "true").trim());
     }
@@ -146,6 +148,9 @@ public final class AiConfig {
                 + "fishSpeed=" + value(p, "fishSpeed", "1.0") + "\n"
                 + "voiceVolume=" + value(p, "voiceVolume", "1.0") + "\n"
                 + "\n# Поведение\n"
+                + "# false: готовые реплики не произносятся сами, он говорит только словами нейросети (без неё молчит). "
+                + "Готовая реплика тогда служит лишь подсказкой, о чём сказать.\n"
+                + "scriptedLines=" + value(p, "scriptedLines", "true") + "\n"
                 + "# Дэнчик иногда подшучивает: подталкивает игрока на краю обрыва. true или false\n"
                 + "pranks=" + value(p, "pranks", "true") + "\n"
                 + "# Без Дэнчика и второй кровати для него поспать нельзя. true или false\n"

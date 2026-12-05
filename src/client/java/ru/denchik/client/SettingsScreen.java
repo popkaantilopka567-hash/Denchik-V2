@@ -35,6 +35,7 @@ final class SettingsScreen {
         values.setProperty("fishSpeed", String.valueOf(now.fishSpeed));
         values.setProperty("voiceVolume", String.valueOf(now.voiceVolume));
         values.setProperty("pranks", String.valueOf(now.pranks));
+        values.setProperty("scriptedLines", String.valueOf(now.scriptedLines));
         values.setProperty("sleepNeedsDenchik", String.valueOf(now.sleepNeedsDenchik));
 
         ConfigBuilder builder = ConfigBuilder.create()
@@ -108,6 +109,12 @@ final class SettingsScreen {
                 .build());
 
         ConfigCategory behavior = builder.getOrCreateCategory(text("Поведение"));
+        behavior.addEntry(entries.startBooleanToggle(text("Готовые реплики"), now.scriptedLines)
+                .setDefaultValue(true)
+                .setTooltip(text("Выключено: Дэнчик говорит только словами нейросети, а без неё молчит. "
+                        + "Готовая реплика тогда служит подсказкой."))
+                .setSaveConsumer(value -> values.setProperty("scriptedLines", String.valueOf(value)))
+                .build());
         behavior.addEntry(entries.startBooleanToggle(text("Шутки над пропастью"), now.pranks)
                 .setDefaultValue(true)
                 .setTooltip(text("Дэнчик иногда подталкивает игрока на краю обрыва."))

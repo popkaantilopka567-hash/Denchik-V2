@@ -398,6 +398,33 @@ public final class Brain {
     }
 
     /** Игрок переключает режим. Тот, кому Дэнчик не доверяет, командовать не может. */
+    /** Включает нужный режим (просьба игрока словами). false — если игрок Дэнчику враг. */
+    public boolean setMode(Mode wanted, UUID id, String name) {
+        interrupted = true;
+        Relationship r = relation(id, name);
+        if (r.level() == Relationship.Level.ENEMY) {
+            say("refuse", name, "", Priority.IMPORTANT);
+            return false;
+        }
+        mode = wanted;
+        leader = id;
+        say("mode." + mode.name().toLowerCase(), name, "", Priority.IMPORTANT);
+        return true;
+    }
+
+    /** Убирает уже приготовленные реплики: когда о действии рассказывает нейросеть, готовая фраза не нужна. */
+    public void clearSpeech() {
+        speech.clear();
+    }
+
+    public boolean hasSpeech() {
+        return !speech.isEmpty();
+    }
+
+    public void refuse(String name) {
+        say("refuse", name, "", Priority.IMPORTANT);
+    }
+
     public boolean cycleMode(UUID id, String name) {
         interrupted = true;
         Relationship r = relation(id, name);

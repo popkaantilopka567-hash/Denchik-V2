@@ -34,11 +34,12 @@ public final class LlmClient {
             array.add(item);
         }
         body.add("messages", array);
+        int tokens = Math.max(config.maxTokens, 200); // в ответ входит ещё и служебный JSON
         if (config.provider.equals("openai")) {
             // Новые модели OpenAI принимают только это поле и стандартную температуру.
-            body.addProperty("max_completion_tokens", config.maxTokens * 4);
+            body.addProperty("max_completion_tokens", tokens * 4);
         } else {
-            body.addProperty("max_tokens", config.maxTokens);
+            body.addProperty("max_tokens", tokens);
             body.addProperty("temperature", config.temperature);
         }
         HttpRequest request;

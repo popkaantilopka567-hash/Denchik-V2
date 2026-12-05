@@ -579,29 +579,29 @@ public final class Companion {
     }
 
     /** Просьба из меню заданий. */
-    public void onJobRequest(ServerPlayer player, String resource, int amount) {
-        if (body == null || brain.downed() || !near(player, 40)) return;
+    public boolean onJobRequest(ServerPlayer player, String resource, int amount) {
+        if (body == null || brain.downed() || !near(player, 40)) return false;
         if (resource.equals("cancel")) {
             stopDigging();
             brain.cancelJob();
             mining = null;
-            return;
+            return true;
         }
         if (resource.equals("place")) {
-            startBuild(player, amount);
-            return;
+            return startBuild(player, amount);
         }
-        if (!MiningJob.RESOURCES.containsKey(resource)) return;
+        if (!MiningJob.RESOURCES.containsKey(resource)) return false;
         boolean allowed = false;
         for (int option : MiningJob.AMOUNTS) allowed |= option == amount;
-        if (!allowed) return;
+        if (!allowed) return false;
         if (brain.startJob(player.getUUID(), name(player), resource, amount)) {
             mining = null;
             urgent = true;
             body.play(Gesture.NOD);
-        } else {
-            body.play(Gesture.SHAKE);
+            return true;
         }
+        body.play(Gesture.SHAKE);
+        return false;
     }
 
     /** Блок, который можно спокойно поставить: твёрдый, без инвентаря и без падения. Факелы берегутся. */
@@ -637,11 +637,11 @@ public final class Companion {
     }
 
     /** Просьба «поставь блоки»: линия от места, куда смотрит игрок, не больше max штук. */
-    private void startBuild(ServerPlayer player, int max) {
-        if (max < 1 || max > 64) return;
+    private boolean startBuild(ServerPlayer player, int max) {
+        if (max < 1 || max > 64) return false;
         if (!brain.startBuild(player.getUUID(), name(player))) {
             body.play(Gesture.SHAKE);
-            return;
+            return false;
         }
         plan.clear();
         planned = 0;
@@ -661,6 +661,7 @@ public final class Companion {
         }
         urgent = true;
         body.play(Gesture.NOD);
+        return true;
     }
 
     private void build(ServerLevel level) {
@@ -1707,6 +1708,10 @@ public final class Companion {
 
     private void speak() {
         if (ticks < quietUntil) return;
+        AiConfig config = AiConfig.get();
+        boolean aiOnly = !config.scriptedLines;
+        // Без готовых реплик говорит только нейросеть: пока она занята, очередь ждёт.
+        if (aiOnly && config.chatReady() && (ambientBusy || ticks < nextAmbientAi)) return;
         String line = brain.pollSpeech();
         if (line == null) return;
         // Говоря, поворачивается к ближайшему игроку (если не занят дракой или бегством).
@@ -1719,11 +1724,15 @@ public final class Companion {
         boolean calm = !brain.downed() && action.state != State.SURVIVAL && action.state != State.ALERT
                 && action != Action.WARN && action != Action.DEFEND;
         if (calm && listener != null) movement.look(listener, 30);
-        AiConfig config = AiConfig.get();
+        if (aiOnly) {
+            // Готовая реплика только подсказка. Нет нейросети или слушателя: молчит.
+            if (config.chatReady() && listener != null) rewrite(config, listener, line, false);
+            return;
+        }
         if (calm && listener != null && config.chatReady() && config.ambient && !ambientBusy
                 && ticks >= nextAmbientAi && line.length() >= 12
                 && brain.threat().level() == ThreatDetector.Level.CALM) {
-            rewrite(config, listener, line);
+            rewrite(config, listener, line, true);
             return;
         }
         send(new SayPayload(line, ""));
@@ -1779,6 +1788,7 @@ public final class Companion {
         List<LlmClient.Message> messages = new ArrayList<>();
         messages.add(new LlmClient.Message("system", Persona.prompt()));
         messages.add(new LlmClient.Message("system", aiContext(player)));
+        messages.add(new LlmClient.Message("system", Persona.chatRules(resourceList())));
         messages.addAll(chats.computeIfAbsent(id, k -> new java.util.ArrayDeque<>()));
         messages.add(new LlmClient.Message("user", said));
         LlmClient.chat(config, messages).whenComplete((reply, error) -> server.execute(() -> {
@@ -1787,22 +1797,85 @@ public final class Companion {
                 aiFailed(id, error);
                 return;
             }
-            String answer = Persona.clean(reply);
+            Persona.Reply parsed = Persona.parseReply(reply);
+            if (parsed == null) return;
+            ServerPlayer listener = server.getPlayerList().getPlayer(id);
+            if (listener == null) return;
+            boolean wants = !parsed.action().equals("none");
+            boolean done = wants && execute(listener, parsed);
+            if (wants && !done) {
+                // Не вышло: его собственная реплика об отказе уже в очереди, иначе короткий отказ.
+                if (!brain.hasSpeech()) brain.refuse(name(listener));
+                return;
+            }
+            if (done) brain.clearSpeech(); // о действии рассказывает нейросеть, готовая фраза не нужна
+            String answer = parsed.say();
             if (answer == null) return;
             java.util.ArrayDeque<LlmClient.Message> history = chats.computeIfAbsent(id, k -> new java.util.ArrayDeque<>());
             history.add(new LlmClient.Message("user", said));
             history.add(new LlmClient.Message("assistant", answer));
             while (history.size() > 12) history.poll();
             lastReply.put(id, ticks);
-            ServerPlayer listener = server.getPlayerList().getPlayer(id);
-            if (listener != null) deliver(answer, listener);
+            deliver(answer, listener);
         }));
     }
 
+    private static String resourceList() {
+        StringBuilder list = new StringBuilder();
+        for (Map.Entry<String, String> entry : MiningJob.LABELS.entrySet()) {
+            if (!list.isEmpty()) list.append(", ");
+            list.append(entry.getKey()).append(" (").append(entry.getValue()).append(")");
+        }
+        return list.toString();
+    }
+
+    /** Выполняет действие, которое нейросеть выбрала по просьбе игрока. Все проверки как у обычных просьб. */
+    private boolean execute(ServerPlayer player, Persona.Reply reply) {
+        if (body == null || !near(player, 40)) return false;
+        switch (reply.action()) {
+            case "come" -> {
+                if (!brain.recall(player.getUUID(), name(player))) return false;
+                urgent = true;
+                body.play(Gesture.WAVE);
+                return true;
+            }
+            case "follow" -> {
+                return brain.setMode(Mode.FOLLOW, player.getUUID(), name(player));
+            }
+            case "stay" -> {
+                return brain.setMode(Mode.STAY, player.getUUID(), name(player));
+            }
+            case "free" -> {
+                return brain.setMode(Mode.FREE, player.getUUID(), name(player));
+            }
+            case "mine" -> {
+                String resource = reply.resource();
+                if (!MiningJob.LABELS.containsKey(resource)) return false;
+                int amount = 64;
+                for (int option : MiningJob.AMOUNTS) {
+                    if (option >= reply.amount()) {
+                        amount = option;
+                        break;
+                    }
+                }
+                return onJobRequest(player, resource, amount);
+            }
+            case "build" -> {
+                return onJobRequest(player, "place", Math.max(1, Math.min(16, reply.amount())));
+            }
+            case "cancel" -> {
+                return onJobRequest(player, "cancel", 0);
+            }
+            default -> {
+                return false;
+            }
+        }
+    }
+
     /** Пересказывает готовую реплику своими словами с учётом обстановки; при сбое говорит как было. */
-    private void rewrite(AiConfig config, ServerPlayer listener, String line) {
+    private void rewrite(AiConfig config, ServerPlayer listener, String line, boolean fallback) {
         ambientBusy = true;
-        nextAmbientAi = ticks + 20 * 30;
+        nextAmbientAi = ticks + (fallback ? 20 * 30 : 20 * 5);
         quietUntil = ticks + 20 * 8;
         UUID id = listener.getUUID();
         List<LlmClient.Message> messages = new ArrayList<>();
@@ -1819,7 +1892,7 @@ public final class Companion {
             ServerPlayer near = server.getPlayerList().getPlayer(id);
             if (body == null) return;
             if (near != null && answer != null) deliver(answer, near);
-            else send(new SayPayload(line, ""));
+            else if (fallback) send(new SayPayload(line, ""));
         }));
     }
 
@@ -1913,6 +1986,11 @@ public final class Companion {
             }
         }
         b.append("- Настроение: ").append(mood.isEmpty() ? "обычное, спокойное" : mood.toString()).append("\n");
+        Brain.Job task = brain.job();
+        if (task != null && task.player() != null) {
+            b.append("- У тебя задание от игрока: добыть ").append(MiningJob.LABELS.getOrDefault(task.resource(), task.resource()))
+                    .append(", сделано ").append(task.done()).append(" из ").append(task.amount()).append("\n");
+        }
         Map<String, Integer> items = new java.util.TreeMap<>();
         for (ItemStack stack : backpack) items.merge(path(stack), stack.getCount(), Integer::sum);
         if (!items.isEmpty()) {

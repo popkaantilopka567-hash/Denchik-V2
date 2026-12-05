@@ -1,5 +1,7 @@
 package ru.denchik.ai;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -66,5 +68,59 @@ public final class Persona {
             if (lower.contains(bad)) return null;
         }
         return text;
+    }
+
+    /** Ответ в чате: что сказать и какое действие выполнить. */
+    public record Reply(String say, String action, String resource, int amount) {
+    }
+
+    /** Правила, как нейросети понимать просьбы игрока и отвечать. resources — список «id (название)». */
+    public static String chatRules(String resources) {
+        return """
+                Ответ верни одной строкой JSON и ничего больше: {"say":"что скажешь игроку","action":"none"}.
+                Поле action: что ты сделаешь в игре, если игрок ЯВНО просит. Допустимо только одно из:
+                - none: просто разговор, просьбы нет или она невыполнима, шутка, вопрос;
+                - come: подойти к игроку;
+                - follow: идти за игроком;
+                - stay: стоять на месте;
+                - free: гулять самому по себе;
+                - mine: добыть ресурс. Добавь "resource" из списка и "amount" от 1 до 64. Ресурсы: %s;
+                - build: поставить блоки из рюкзака туда, куда смотрит игрок. Добавь "amount" от 1 до 16;
+                - cancel: отменить текущее задание.
+                Если просьбу выполнить нельзя (нет такого ресурса, ты не умеешь это), поставь none и скажи об этом в роли.
+                Не обещай в say того, чего нет в action: если action none, не говори, что уже идёшь или делаешь.
+                Игрок общается словами, так что «пойдём», «иди за мной» это follow, «подожди тут» это stay, «накопай камня» это mine.
+                """.formatted(resources);
+    }
+
+    /** Разбирает ответ нейросети; если это не JSON, весь текст считается фразой без действия. */
+    public static Reply parseReply(String raw) {
+        if (raw == null) return null;
+        String say = null;
+        String action = "none";
+        String resource = "";
+        int amount = 0;
+        int open = raw.indexOf('{');
+        int close = raw.lastIndexOf('}');
+        if (open >= 0 && close > open) {
+            try {
+                JsonObject json = JsonParser.parseString(raw.substring(open, close + 1)).getAsJsonObject();
+                if (json.has("say") && !json.get("say").isJsonNull()) say = json.get("say").getAsString();
+                if (json.has("action") && !json.get("action").isJsonNull()) {
+                    action = json.get("action").getAsString().trim().toLowerCase();
+                }
+                if (json.has("resource") && !json.get("resource").isJsonNull()) {
+                    resource = json.get("resource").getAsString().trim().toLowerCase();
+                }
+                if (json.has("amount") && !json.get("amount").isJsonNull()) amount = json.get("amount").getAsInt();
+            } catch (RuntimeException e) {
+                return null; // сломанный JSON лучше пропустить, чем произнести
+            }
+        } else {
+            say = raw;
+        }
+        say = clean(say);
+        if (say == null && action.equals("none")) return null;
+        return new Reply(say, action, resource, amount);
     }
 }

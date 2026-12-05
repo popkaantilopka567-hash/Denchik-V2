@@ -255,6 +255,15 @@ public class BrainTest {
         }
     }
 
+    static void voiceModes() {
+        Brain br = brain(91);
+        check(br.setMode(Mode.STAY, A, "Vasya") && br.mode() == Mode.STAY, "stay by request");
+        check(br.setMode(Mode.FREE, A, "Vasya") && br.mode() == Mode.FREE, "free by request");
+        check(br.hasSpeech(), "says something about the mode");
+        br.clearSpeech();
+        check(!br.hasSpeech() && br.pollSpeech() == null, "speech cleared");
+    }
+
     public static void main(String[] args) throws Exception {
         lines = Lines.load(Files.newBufferedReader(Path.of("src/main/resources/assets/denchik/lines.txt")));
 
@@ -277,6 +286,7 @@ public class BrainTest {
         survival();
         recall();
         armor();
+        voiceModes();
 
         // Threat Detector
         check(assess(true, 1).level() == ThreatDetector.Level.CALM, "no mobs calm");
