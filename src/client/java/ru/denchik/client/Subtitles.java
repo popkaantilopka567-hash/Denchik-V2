@@ -38,6 +38,11 @@ final class Subtitles {
     }
 
     static void show(String line, String sound) {
+        // Фраза от нейросети: если настроена озвучка Fish Audio, показывается вместе с голосом.
+        if (sound.equals(SayPayload.AI)) {
+            Voice.speak(line);
+            return;
+        }
         // Звук смерти идёт без субтитров, а прежняя реплика убирается.
         if (sound.equals(SayPayload.DEATH)) {
             text = null;
@@ -56,6 +61,15 @@ final class Subtitles {
         // Выше тон — быстрее звук, поэтому и текст печатается быстрее.
         typing = (long) (VOICE_MS / pitch);
         play(VOICE, pitch, VOLUME);
+    }
+
+    /** Субтитры под готовую озвучку: текст печатается за время, пока она звучит. */
+    static void showSpoken(String line, long durationMs) {
+        text = line;
+        start = System.currentTimeMillis();
+        screaming = false;
+        typing = Math.max(600, durationMs);
+        if (playing != null) Minecraft.getInstance().getSoundManager().stop(playing);
     }
 
     private static void play(SoundEvent sound, float pitch, float volume) {

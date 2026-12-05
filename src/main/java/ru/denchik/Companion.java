@@ -46,15 +46,20 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
+import ru.denchik.ai.AiConfig;
+import ru.denchik.ai.LlmClient;
+import ru.denchik.ai.Persona;
 import ru.denchik.brain.Action;
 import ru.denchik.brain.Brain;
 import ru.denchik.brain.BrainStore;
 import ru.denchik.brain.Decision;
+import ru.denchik.brain.Emotion;
 import ru.denchik.brain.Event;
 import ru.denchik.brain.Growth;
 import ru.denchik.brain.ItemKinds;
 import ru.denchik.brain.Lines;
 import ru.denchik.brain.Mode;
+import ru.denchik.brain.Relationship;
 import ru.denchik.brain.Snapshot;
 import ru.denchik.brain.State;
 import ru.denchik.brain.ThreatDetector;
@@ -334,6 +339,7 @@ public final class Companion {
         noticeWorld(level);
 
         Snapshot s = new Snapshot();
+        lastSnapshot = s;
         brain.setToolTier(toolTier());
         if (brain.takeCraft()) craftTools();
         perception.look(level, body, s, backpack.size() < BACKPACK_SIZE, ticks, brain.prankWanted(),
@@ -1729,15 +1735,220 @@ public final class Companion {
         if (line == null) return;
         // Говоря, поворачивается к ближайшему игроку (если не занят дракой или бегством).
         Action action = decision.action();
-        if (!brain.downed() && action.state != State.SURVIVAL && action.state != State.ALERT && action != Action.WARN && action != Action.DEFEND) {
-            ServerPlayer listener = null;
-            for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
-                if (body.distanceTo(player) < 12 && (listener == null
-                        || body.distanceTo(player) < body.distanceTo(listener))) listener = player;
-            }
-            if (listener != null) movement.look(listener, 30);
+        ServerPlayer listener = null;
+        for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
+            if (body.distanceTo(player) < 12 && (listener == null
+                    || body.distanceTo(player) < body.distanceTo(listener))) listener = player;
+        }
+        boolean calm = !brain.downed() && action.state != State.SURVIVAL && action.state != State.ALERT
+                && action != Action.WARN && action != Action.DEFEND;
+        if (calm && listener != null) movement.look(listener, 30);
+        AiConfig config = AiConfig.get();
+        if (calm && listener != null && config.chatReady() && config.ambient && !ambientBusy
+                && ticks >= nextAmbientAi && line.length() >= 12
+                && brain.threat().level() == ThreatDetector.Level.CALM) {
+            rewrite(config, listener, line);
+            return;
         }
         send(new SayPayload(line, ""));
+    }
+
+    // ------------------------------------------------------------------ чат и нейросеть
+
+    private static final String[] NAMES = {"дэнчик", "денчик", "данил", "данчик"};
+    private final Map<UUID, java.util.ArrayDeque<LlmClient.Message>> chats = new HashMap<>();
+    private final Map<UUID, Long> lastChat = new HashMap<>();
+    private final Map<UUID, Long> lastReply = new HashMap<>();
+    private boolean chatBusy;
+    private boolean ambientBusy;
+    private long nextAmbientAi;
+    private long aiErrorAt = -100000;
+    private Snapshot lastSnapshot;
+
+    private static boolean has(String text, String... words) {
+        for (String word : words) if (text.contains(word)) return true;
+        return false;
+    }
+
+    /** Сообщение игрока в чате. Вызывается из потока сервера, сам запрос к нейросети идёт в фоне. */
+    public void onChat(ServerPlayer player, String raw) {
+        if (body == null || raw == null || brain.downed() || !body.isAlive() || !near(player, 64)) return;
+        String text = raw.trim();
+        if (text.isEmpty() || text.startsWith("/")) return;
+        String lower = text.toLowerCase();
+        UUID id = player.getUUID();
+        boolean addressed = has(lower, NAMES);
+        Long answered = lastReply.get(id);
+        boolean talking = answered != null && ticks - answered < 20 * 40 && near(player, 16);
+        if (!addressed && !talking) return;
+        // Простые команды понимаются без нейросети.
+        if (addressed && has(lower, "иди сюда", "ко мне", "вернись", "подойди", "иди ко")) {
+            recall(player);
+            return;
+        }
+        AiConfig config = AiConfig.get();
+        if (!config.chatReady()) {
+            if (addressed && ticks - aiErrorAt > 20 * 60) {
+                aiErrorAt = ticks;
+                player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "Дэнчику не подключена нейросеть: впишите ключ в config/denchik/ai.properties."));
+            }
+            return;
+        }
+        Long last = lastChat.get(id);
+        if (chatBusy || last != null && ticks - last < config.cooldownSeconds * 20L) return;
+        chatBusy = true;
+        lastChat.put(id, ticks);
+        String said = name(player) + ": " + (text.length() > 300 ? text.substring(0, 300) : text);
+        List<LlmClient.Message> messages = new ArrayList<>();
+        messages.add(new LlmClient.Message("system", Persona.prompt()));
+        messages.add(new LlmClient.Message("system", aiContext(player)));
+        messages.addAll(chats.computeIfAbsent(id, k -> new java.util.ArrayDeque<>()));
+        messages.add(new LlmClient.Message("user", said));
+        LlmClient.chat(config, messages).whenComplete((reply, error) -> server.execute(() -> {
+            chatBusy = false;
+            if (error != null) {
+                aiFailed(id, error);
+                return;
+            }
+            String answer = Persona.clean(reply);
+            if (answer == null) return;
+            java.util.ArrayDeque<LlmClient.Message> history = chats.computeIfAbsent(id, k -> new java.util.ArrayDeque<>());
+            history.add(new LlmClient.Message("user", said));
+            history.add(new LlmClient.Message("assistant", answer));
+            while (history.size() > 12) history.poll();
+            lastReply.put(id, ticks);
+            ServerPlayer listener = server.getPlayerList().getPlayer(id);
+            if (listener != null) deliver(answer, listener);
+        }));
+    }
+
+    /** Пересказывает готовую реплику своими словами с учётом обстановки; при сбое говорит как было. */
+    private void rewrite(AiConfig config, ServerPlayer listener, String line) {
+        ambientBusy = true;
+        nextAmbientAi = ticks + 20 * 30;
+        quietUntil = ticks + 20 * 8;
+        UUID id = listener.getUUID();
+        List<LlmClient.Message> messages = new ArrayList<>();
+        messages.add(new LlmClient.Message("system", Persona.prompt()));
+        messages.add(new LlmClient.Message("system", aiContext(listener)));
+        messages.add(new LlmClient.Message("user", "Ты собираешься сказать: «" + line
+                + "». Скажи то же самое по смыслу, но живее и естественнее для текущей обстановки, одной короткой фразой. "
+                + "Не добавляй новых фактов и не меняй смысл. Ответь только самой фразой."));
+        LlmClient.chat(config, messages).whenComplete((reply, error) -> server.execute(() -> {
+            ambientBusy = false;
+            quietUntil = 0;
+            String answer = error == null ? Persona.clean(reply) : null;
+            if (error != null) aiFailed(null, error);
+            ServerPlayer near = server.getPlayerList().getPlayer(id);
+            if (body == null) return;
+            if (near != null && answer != null) deliver(answer, near);
+            else send(new SayPayload(line, ""));
+        }));
+    }
+
+    private void deliver(String text, ServerPlayer listener) {
+        if (body == null) return;
+        if (brain.threat().level() == ThreatDetector.Level.CALM) movement.look(listener, 40);
+        quietUntil = ticks + 20 * (2 + text.length() / 14);
+        brain.relation(listener.getUUID(), name(listener)).change(0.2, 0.1);
+        send(new SayPayload(text, SayPayload.AI));
+    }
+
+    /** Ошибку запроса показывает игроку не чаще раза в минуту, чтобы было понятно, что настроено не так. */
+    private void aiFailed(UUID id, Throwable error) {
+        Throwable cause = error.getCause() != null ? error.getCause() : error;
+        String reason = String.valueOf(cause.getMessage());
+        DenchikMod.LOG.warn("Нейросеть не ответила: {}", reason);
+        if (ticks - aiErrorAt < 20 * 60) return;
+        aiErrorAt = ticks;
+        String hint = reason.startsWith("HTTP 401") || reason.startsWith("HTTP 403") ? "ключ не подошёл"
+                : reason.startsWith("HTTP 404") ? "не найдена модель или адрес" : reason.startsWith("HTTP 429")
+                ? "слишком много запросов или закончились деньги на счёте" : "нет связи или неверные настройки";
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (id == null || id.equals(player.getUUID())) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "Дэнчик молчит: " + hint + ". Подробности в логе игры. Файл настроек: config/denchik/ai.properties"));
+            }
+        }
+    }
+
+    private static String describe(Action action) {
+        return switch (action) {
+            case FOLLOW -> "идёшь за игроком";
+            case MINE -> "добываешь ресурсы";
+            case BUILD -> "ставишь блоки";
+            case FIGHT, DEFEND -> "дерёшься";
+            case FLEE -> "убегаешь от опасности";
+            case EAT -> "ешь";
+            case GUARD, SENTRY -> "стоишь на страже";
+            case DOWNED -> "лежишь без сознания";
+            case TRAIN -> "тренируешься";
+            case REST -> "отдыхаешь";
+            case EXPLORE, OBSERVE -> "осматриваешься";
+            case STAY -> "стоишь на месте";
+            default -> "занят своими делами";
+        };
+    }
+
+    /** Что Дэнчик знает о происходящем: нейросеть опирается только на это. */
+    private String aiContext(ServerPlayer player) {
+        StringBuilder b = new StringBuilder("Обстановка (только эти факты ты знаешь):\n");
+        Snapshot s = lastSnapshot;
+        Relationship r = brain.relation(player.getUUID(), name(player));
+        b.append("- Собеседник: ").append(name(player)).append(", твоё отношение к нему: ").append(switch (r.level()) {
+            case ENEMY -> "враг";
+            case DISLIKED -> "недолюбливаешь";
+            case STRANGER -> "малознакомый";
+            case BUDDY -> "приятель";
+            case FRIEND -> "друг";
+        }).append(", он в ").append((int) body.distanceTo(player)).append(" блоках от тебя, его здоровье ")
+                .append(Math.round(player.getHealth())).append(" из 20");
+        ItemStack held = player.getMainHandItem();
+        if (!held.isEmpty()) b.append(", в руке ").append(path(held));
+        b.append("\n");
+        if (s != null) {
+            b.append("- Сейчас ").append(s.dark ? "ночь" : "день").append(", ")
+                    .append(s.thundering ? "гроза" : s.raining ? "дождь" : "ясно").append(", мир: ")
+                    .append(s.dimension).append("\n");
+            b.append("- Твоё здоровье ").append(Math.round(s.health * 100)).append("%");
+            if (s.armor > 0) b.append(", на тебе предметов брони: ").append(s.armor);
+            if (!s.threats.isEmpty()) b.append(", рядом враждебные мобы: ").append(s.threats.size());
+            b.append("\n");
+        }
+        b.append("- Ты ").append(switch (brain.mode()) {
+            case FOLLOW -> "идёшь за игроком";
+            case STAY -> "стоишь на месте по просьбе игрока";
+            case FREE -> "гуляешь сам по себе";
+        }).append(", сейчас ").append(describe(brain.action())).append(", уровень развития ")
+                .append(brain.growth().level()).append("\n");
+        StringBuilder mood = new StringBuilder();
+        for (Emotion e : Emotion.values()) {
+            if (brain.feeling(e) > e.rest + 25) {
+                if (!mood.isEmpty()) mood.append(", ");
+                mood.append(switch (e) {
+                    case JOY -> "радость";
+                    case FEAR -> "страх";
+                    case ANGER -> "злость";
+                    case SADNESS -> "грусть";
+                    case BOREDOM -> "скука";
+                    case CURIOSITY -> "любопытство";
+                });
+            }
+        }
+        b.append("- Настроение: ").append(mood.isEmpty() ? "обычное, спокойное" : mood.toString()).append("\n");
+        Map<String, Integer> items = new java.util.TreeMap<>();
+        for (ItemStack stack : backpack) items.merge(path(stack), stack.getCount(), Integer::sum);
+        if (!items.isEmpty()) {
+            b.append("- В рюкзаке: ");
+            int shown = 0;
+            for (Map.Entry<String, Integer> item : items.entrySet()) {
+                if (shown++ >= 6) break;
+                b.append(item.getKey()).append(" x").append(item.getValue()).append("; ");
+            }
+            b.append("\n");
+        }
+        return b.toString();
     }
 
     private boolean near(Entity other, double radius) {

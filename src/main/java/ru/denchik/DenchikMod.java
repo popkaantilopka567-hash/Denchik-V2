@@ -56,6 +56,11 @@ public class DenchikMod implements ModInitializer {
             if (companion != null) companion.onJobRequest(context.player(), payload.resource(), payload.amount());
         });
 
+        // Сообщения игроков в чате: Дэнчик отвечает, если к нему обратились по имени или разговор уже идёт.
+        net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
+            if (companion != null) companion.onChat(sender, message.signedContent());
+        });
+
         net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> {
             for (String word : new String[] {"вернись", "return"}) {
                 dispatcher.register(net.minecraft.commands.Commands.literal("denchik")

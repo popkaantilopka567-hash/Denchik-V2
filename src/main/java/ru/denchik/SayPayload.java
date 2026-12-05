@@ -12,6 +12,8 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 public record SayPayload(String text, String sound) implements CustomPacketPayload {
     public static final String SCREAM = "scream";
     public static final String DEATH = "death";
+    /** Фраза от нейросети: озвучивается через Fish Audio, если она настроена. */
+    public static final String AI = "ai";
     public static final CustomPacketPayload.Type<SayPayload> TYPE =
             new CustomPacketPayload.Type<>(DenchikMod.id("say"));
     public static final StreamCodec<RegistryFriendlyByteBuf, SayPayload> CODEC =
