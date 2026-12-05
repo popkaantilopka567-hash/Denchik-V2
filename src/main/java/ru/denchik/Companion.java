@@ -135,6 +135,7 @@ public final class Companion {
         this.server = server;
         this.brain = new Brain(loadLines(), new Random());
         brain.setPranks(pranksAllowed());
+        perception.armorUpgrade = this::isArmorUpgrade;
         this.memoryFile = server.getWorldPath(LevelResource.ROOT).resolve("denchik_memory.properties");
         try {
             BrainStore.load(brain, memoryFile);
@@ -213,6 +214,8 @@ public final class Companion {
         exploreBlocks();
         if (growthSeen != brain.growth().version()) levelUp();
         touchItems();
+        if (ticks % 40 == 0) equipArmor();
+        if (ticks % 10 == 0) watchPlayers();
         act();
         movement.tick((ServerLevel) body.level());
         speak();
@@ -1219,7 +1222,8 @@ public final class Companion {
         String id = path(sample);
         ServerPlayer giver = gift && item.getOwner() instanceof ServerPlayer player ? player : null;
         // Найденное он может потом отнести игроку; подарки, оружие, еду и факелы оставляет себе.
-        boolean spare = giver == null && !isWeapon(sample) && !isGoodFood(sample) && !id.equals("torch");
+        boolean spare = giver == null && !isWeapon(sample) && !isGoodFood(sample) && !id.equals("torch")
+                && !isArmorUpgrade(sample);
 
         int before = rest.getCount();
         for (ItemStack kept : backpack) {
@@ -1324,6 +1328,15 @@ public final class Companion {
         if (name.endsWith("_leggings")) return EquipmentSlot.LEGS;
         if (name.endsWith("_boots")) return EquipmentSlot.FEET;
         return null;
+    }
+
+    /** Эта броня лучше, чем надетая и чем лежащая в рюкзаке для того же слота. */
+    private boolean isArmorUpgrade(ItemStack stack) {
+        EquipmentSlot slot = armorSlot(stack);
+        if (slot == null || body == null) return false;
+        int best = armorRank(body.getItemBySlot(slot));
+        for (ItemStack kept : backpack) if (armorSlot(kept) == slot) best = Math.max(best, armorRank(kept));
+        return armorRank(stack) > best;
     }
 
     private static int armorRank(ItemStack stack) {
@@ -1527,6 +1540,54 @@ public final class Companion {
 
     private static final int BED_RADIUS = 8;
 
+    /** Кровать Дэнчика: вторая кровать, на которую игрок опирался при попытке уснуть (обе половинки). */
+    private final Set<BlockPos> denBed = new java.util.HashSet<>();
+
+    private static final class Watch {
+        Vec3 last;
+        int stare, idle, close;
+        long stareAt = -100000, idleAt = -100000, closeAt = -100000;
+    }
+
+    private final Map<UUID, Watch> watches = new HashMap<>();
+
+    /** Раз в полсекунды смотрит, не пялится ли кто-то на Дэнчика, не стоит ли без дела или вплотную. */
+    private void watchPlayers() {
+        if (body == null || brain.downed()) return;
+        for (ServerPlayer player : ((ServerLevel) body.level()).players()) {
+            if (player.isSpectator() || !player.isAlive() || player.isSleeping()) continue;
+            Watch w = watches.computeIfAbsent(player.getUUID(), id -> new Watch());
+            double distance = body.distanceTo(player);
+            Vec3 now = player.position();
+            boolean still = w.last != null && now.distanceToSqr(w.last) < 0.04;
+            w.last = now;
+            if (distance > 24) {
+                w.stare = w.idle = w.close = 0;
+                continue;
+            }
+            // Смотрит прямо на него: направление взгляда почти совпадает с направлением на Дэнчика.
+            Vec3 toBody = body.getEyePosition().subtract(player.getEyePosition());
+            boolean looking = distance <= 12 && toBody.length() > 0.1
+                    && player.getLookAngle().dot(toBody.normalize()) > 0.985;
+            w.stare = looking ? w.stare + 10 : 0;
+            w.idle = still ? w.idle + 10 : 0;
+            w.close = still && distance < 2.2 ? w.close + 10 : 0;
+            if (w.close >= 20 * 8 && ticks - w.closeAt > 20 * 90) {
+                w.closeAt = ticks;
+                w.close = 0;
+                event(Event.Type.CLOSE, player, "");
+            } else if (w.stare >= 20 * 15 && ticks - w.stareAt > 20 * 120) {
+                w.stareAt = ticks;
+                w.stare = 0;
+                event(Event.Type.STARED, player, "");
+            } else if (w.idle >= 20 * 60 && ticks - w.idleAt > 20 * 180) {
+                w.idleAt = ticks;
+                w.idle = 0;
+                event(Event.Type.LOITER, player, "");
+            }
+        }
+    }
+
     /**
      * Спать можно, только если Дэнчик рядом (до 20 блоков) и для него есть вторая свободная кровать
      * в 8 блоках от вашей. Вызывается, когда игрок уже лёг: если нельзя, он сразу встаёт.
@@ -1547,6 +1608,9 @@ public final class Companion {
             if (state.getValue(net.minecraft.world.level.block.BedBlock.PART)
                     != net.minecraft.world.level.block.state.properties.BedPart.HEAD) continue;
             if (check.equals(own) || state.getValue(net.minecraft.world.level.block.BedBlock.OCCUPIED)) continue;
+            denBed.clear();
+            denBed.add(check.immutable());
+            denBed.add(check.relative(state.getValue(net.minecraft.world.level.block.BedBlock.FACING).getOpposite()));
             return true;
         }
         player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
@@ -1657,8 +1721,16 @@ public final class Companion {
         }
     }
 
-    public void onBlockBroken(ServerPlayer player, BlockState state) {
+    public void onBlockBroken(ServerPlayer player, BlockPos pos, BlockState state) {
         String block = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+        if (body != null && block.endsWith("_bed")) {
+            BlockPos half = pos.immutable();
+            if (denBed.remove(half)) {
+                denBed.clear();
+                event(Event.Type.BED_BROKEN, player, "");
+                return;
+            }
+        }
         if (body == null || !near(player, 16)) return;
         if (block.endsWith("_ore") || block.equals("ancient_debris")) {
             event(Event.Type.PLAYER_MINED_ORE, player, block);
@@ -1757,12 +1829,17 @@ public final class Companion {
 
     /** Сообщение игрока в чате. Вызывается из потока сервера, сам запрос к нейросети идёт в фоне. */
     public void onChat(ServerPlayer player, String raw) {
+        onChat(player, raw, false);
+    }
+
+    /** direct: игрок обращается к Дэнчику напрямую (голосом по кнопке), имя называть не обязательно. */
+    public void onChat(ServerPlayer player, String raw, boolean direct) {
         if (body == null || raw == null || brain.downed() || !body.isAlive() || !near(player, 64)) return;
         String text = raw.trim();
         if (text.isEmpty() || text.startsWith("/")) return;
         String lower = text.toLowerCase();
         UUID id = player.getUUID();
-        boolean addressed = has(lower, NAMES);
+        boolean addressed = direct || has(lower, NAMES);
         Long answered = lastReply.get(id);
         boolean talking = answered != null && ticks - answered < 20 * 40 && near(player, 16);
         if (!addressed && !talking) return;
@@ -1863,6 +1940,12 @@ public final class Companion {
             case "build" -> {
                 return onJobRequest(player, "place", Math.max(1, Math.min(16, reply.amount())));
             }
+            case "remember" -> {
+                if (reply.note() == null || reply.note().isBlank()) return false;
+                brain.remember(player.getUUID(), name(player), reply.note());
+                save();
+                return true;
+            }
             case "cancel" -> {
                 return onJobRequest(player, "cancel", 0);
             }
@@ -1955,15 +2038,41 @@ public final class Companion {
                 .append(Math.round(player.getHealth())).append(" из 20");
         ItemStack held = player.getMainHandItem();
         if (!held.isEmpty()) b.append(", в руке ").append(path(held));
+        b.append(", сытость ").append(player.getFoodData().getFoodLevel()).append(" из 20, броня ")
+                .append(player.getArmorValue());
+        if (player.isCrouching()) b.append(", крадётся");
+        else if (player.isSprinting()) b.append(", бежит");
+        if (player.isInWater()) b.append(", в воде");
         b.append("\n");
+        int others = 0;
+        for (ServerPlayer other : ((ServerLevel) body.level()).players()) {
+            if (other != player && body.distanceTo(other) < 40) others++;
+        }
+        if (others > 0) b.append("- Поблизости есть ещё игроков: ").append(others).append("\n");
         if (s != null) {
             b.append("- Сейчас ").append(s.dark ? "ночь" : "день").append(", ")
                     .append(s.thundering ? "гроза" : s.raining ? "дождь" : "ясно").append(", мир: ")
                     .append(s.dimension).append("\n");
+            b.append("- Ты на высоте Y=").append(body.getBlockY()).append(", ")
+                    .append(((ServerLevel) body.level()).canSeeSky(body.blockPosition()) ? "под открытым небом"
+                            : "под землёй или под крышей").append("\n");
             b.append("- Твоё здоровье ").append(Math.round(s.health * 100)).append("%");
             if (s.armor > 0) b.append(", на тебе предметов брони: ").append(s.armor);
-            if (!s.threats.isEmpty()) b.append(", рядом враждебные мобы: ").append(s.threats.size());
             b.append("\n");
+            if (!s.threats.isEmpty()) {
+                b.append("- Угрозы рядом: ");
+                int shown = 0;
+                for (ThreatDetector.Threat threat : s.threats) {
+                    if (shown++ >= 4) break;
+                    b.append(threat.kind).append(" в ").append((int) threat.distance).append(" блоках; ");
+                }
+                b.append("\n");
+            }
+            if (s.itemDistance >= 0) b.append("- Рядом на земле лежит предмет, в ").append((int) s.itemDistance)
+                    .append(" блоках\n");
+            if (s.interest != null && !s.interest.isEmpty()) {
+                b.append("- Тебя заинтересовало: ").append(s.interest).append("\n");
+            }
         }
         b.append("- Ты ").append(switch (brain.mode()) {
             case FOLLOW -> "идёшь за игроком";
@@ -1986,6 +2095,16 @@ public final class Companion {
             }
         }
         b.append("- Настроение: ").append(mood.isEmpty() ? "обычное, спокойное" : mood.toString()).append("\n");
+        List<String> recent = brain.recentEvents(8, 20 * 150);
+        if (!recent.isEmpty()) {
+            b.append("- Что происходило недавно (старое сверху):\n");
+            for (String happened : recent) b.append("  * ").append(happened).append("\n");
+        }
+        List<String> past = brain.memories(8, 20 * 150);
+        if (!past.isEmpty()) {
+            b.append("- Долгая память (что ты помнишь из прошлого):\n");
+            for (String old : past) b.append("  * ").append(old).append("\n");
+        }
         Brain.Job task = brain.job();
         if (task != null && task.player() != null) {
             b.append("- У тебя задание от игрока: добыть ").append(MiningJob.LABELS.getOrDefault(task.resource(), task.resource()))

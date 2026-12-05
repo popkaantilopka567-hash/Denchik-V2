@@ -60,6 +60,10 @@ final class JobsScreen extends Screen {
             ClientPlayNetworking.send(new JobPayload("place", Math.min(MiningJob.AMOUNTS[amountIndex], 16)));
             onClose();
         }).bounds(left, y + 48, columns * cellWidth + (columns - 1) * gap, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Сказать голосом"), button -> {
+            onClose();
+            Mic.listenOnce();
+        }).bounds(left, y + 72, columns * cellWidth + (columns - 1) * gap, 20).build());
     }
 
     private static Component amountText() {

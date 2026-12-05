@@ -452,7 +452,58 @@ public final class Brain {
 
     // ------------------------------------------------------------------ события
 
+    private record Logged(long time, String text) {
+    }
+
+    private final java.util.ArrayDeque<Logged> log = new java.util.ArrayDeque<>();
+
+    /** Что происходило недавно, от старого к новому: «12 с назад: игрок получил урон». */
+    /** Сознательная заметка: игрок просит запомнить. Хранится долго и сохраняется вместе с остальной памятью. */
+    public void remember(UUID player, String name, String text) {
+        String note = text == null ? "" : text.replaceAll("[\\t\\r\\n]+", " ").trim();
+        if (note.length() > 140) note = note.substring(0, 140);
+        if (note.isEmpty()) return;
+        memory.add(new Memory.Episode(clock, Event.Type.NOTE, player, name == null ? "" : name, note, 9));
+    }
+
+    /** Долгая память: самое важное из прошлого, кроме того, что случилось только что. Для нейросети. */
+    public List<String> memories(int max, long skipWithinTicks) {
+        List<Memory.Episode> pool = new ArrayList<>();
+        for (Memory.Episode e : memory.all()) {
+            if (e.importance() >= 5 && clock - e.time() > skipWithinTicks
+                    && Narrator.describe(new Event(e.type(), e.player(), e.name(), e.detail())) != null) pool.add(e);
+        }
+        pool.sort((a, b) -> Double.compare(score(b), score(a)));
+        List<Memory.Episode> top = new ArrayList<>(pool.subList(0, Math.min(max, pool.size())));
+        top.sort((a, b) -> Long.compare(a.time(), b.time()));
+        List<String> out = new ArrayList<>();
+        for (Memory.Episode e : top) {
+            long days = (clock - e.time()) / 24000;
+            String when = days <= 0 ? "ранее сегодня" : days + " дн. назад";
+            out.add(when + ": " + Narrator.describe(new Event(e.type(), e.player(), e.name(), e.detail())));
+        }
+        return out;
+    }
+
+    private double score(Memory.Episode e) {
+        return e.importance() - (clock - e.time()) / 24000.0 + (e.type() == Event.Type.NOTE ? 5 : 0);
+    }
+
+    public List<String> recentEvents(int max, long withinTicks) {
+        List<String> out = new ArrayList<>();
+        for (Logged entry : log) {
+            long age = clock - entry.time();
+            if (age <= withinTicks) out.add(Math.max(0, age / 20) + " с назад: " + entry.text());
+        }
+        return out.size() > max ? new ArrayList<>(out.subList(out.size() - max, out.size())) : out;
+    }
+
     public void onEvent(Event event) {
+        String told = Narrator.describe(event);
+        if (told != null) {
+            log.addLast(new Logged(clock, told));
+            while (log.size() > 16) log.pollFirst();
+        }
         Relationship r = event.player() == null ? null : relation(event.player(), event.name());
         int repeats = 0;
         if (r != null) {
@@ -743,6 +794,41 @@ public final class Brain {
                 block(Action.OBSERVE, 20 * 30);
                 importance = 2;
                 if (lines.has("observed." + event.detail())) key = "observed." + event.detail();
+            }
+            case STARED -> {
+                if (r == null || !ready("stared", 20 * 120)) return;
+                if (r.affinity < -15) {
+                    key = "stared.bad";
+                    feel(Emotion.ANGER, 6);
+                    feel(Emotion.FEAR, 4);
+                } else {
+                    feel(Emotion.CURIOSITY, 6);
+                    feel(Emotion.JOY, 2);
+                }
+                importance = 3;
+            }
+            case LOITER -> {
+                if (r == null || !ready("loiter", 20 * 180)) return;
+                feel(Emotion.BOREDOM, 8);
+                importance = 2;
+            }
+            case CLOSE -> {
+                if (r == null || !ready("close", 20 * 90)) return;
+                if (r.affinity < -15) {
+                    key = "close.bad";
+                    feel(Emotion.FEAR, 8);
+                    feel(Emotion.ANGER, 4);
+                } else {
+                    feel(Emotion.JOY, 3);
+                }
+                importance = 3;
+            }
+            case BED_BROKEN -> {
+                if (r != null) r.change(-8, -3);
+                feel(Emotion.ANGER, 30);
+                feel(Emotion.JOY, -15);
+                personality.shift(0, 0, 0.005);
+                importance = 8;
             }
             case WARNED -> block(Action.WARN, 20 * 20);
             case HELPED_FOOD, HELPED_TORCH, HELPED_DELIVER, HELPED_DEFEND -> {

@@ -31,6 +31,12 @@ final class Voice {
     private Voice() {
     }
 
+    /** Дэнчик говорит вслух прямо сейчас: микрофон в это время не слушает. */
+    static boolean speaking() {
+        Clip current = clip;
+        return current != null && current.isRunning();
+    }
+
     /** Вызывается в потоке клиента. */
     static void speak(String text) {
         AiConfig config = AiConfig.get();

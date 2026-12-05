@@ -29,6 +29,7 @@ public class DenchikRenderer extends HumanoidMobRenderer<DenchikEntity, AvatarRe
         // Без этого модель игрока берёт скин по умолчанию (Steve с тонкими руками).
         this.playerSkin = new PlayerSkin(new ClientAsset.ResourceTexture(texture, texture), null, null,
                 skin.slim() ? PlayerModelType.SLIM : PlayerModelType.WIDE, true);
+        ArmorLayerHook.install(this, context);
     }
 
     @Override

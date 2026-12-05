@@ -34,6 +34,12 @@ final class SettingsScreen {
         values.setProperty("fishModel", now.fishModel);
         values.setProperty("fishSpeed", String.valueOf(now.fishSpeed));
         values.setProperty("voiceVolume", String.valueOf(now.voiceVolume));
+        values.setProperty("sttProvider", now.sttProvider);
+        values.setProperty("sttKey", now.sttKey);
+        values.setProperty("sttModel", now.sttModel);
+        values.setProperty("sttLanguage", now.sttLanguage);
+        values.setProperty("voiceAlways", String.valueOf(now.voiceAlways));
+        values.setProperty("micLevel", String.valueOf(now.micLevel));
         values.setProperty("pranks", String.valueOf(now.pranks));
         values.setProperty("scriptedLines", String.valueOf(now.scriptedLines));
         values.setProperty("sleepNeedsDenchik", String.valueOf(now.sleepNeedsDenchik));
@@ -106,6 +112,39 @@ final class SettingsScreen {
         voice.addEntry(entries.startDoubleField(text("Громкость голоса"), now.voiceVolume)
                 .setDefaultValue(1.0).setMin(0).setMax(2.0)
                 .setSaveConsumer(value -> values.setProperty("voiceVolume", String.valueOf(value)))
+                .build());
+
+        ConfigCategory mic = builder.getOrCreateCategory(text("Голосовой ввод"));
+        mic.addEntry(entries.startSelector(text("Распознавание речи"), new String[] {"fish", "openai"}, now.sttProvider)
+                .setDefaultValue("fish")
+                .setTooltip(text("fish: ключ Fish Audio. openai: Whisper, нужен ключ OpenAI."))
+                .setSaveConsumer(value -> values.setProperty("sttProvider", value))
+                .build());
+        mic.addEntry(entries.startStrField(text("Свой ключ распознавания"), now.sttKey)
+                .setDefaultValue("")
+                .setTooltip(text("Пусто: берётся ключ Fish Audio (или ключ OpenAI для Whisper)."))
+                .setSaveConsumer(value -> values.setProperty("sttKey", value.trim()))
+                .build());
+        mic.addEntry(entries.startStrField(text("Модель распознавания"), now.sttModel)
+                .setDefaultValue("")
+                .setTooltip(text("Пусто: transcribe-2-pro для fish, whisper-1 для openai."))
+                .setSaveConsumer(value -> values.setProperty("sttModel", value.trim()))
+                .build());
+        mic.addEntry(entries.startStrField(text("Язык речи"), now.sttLanguage)
+                .setDefaultValue("ru")
+                .setTooltip(text("Двухбуквенный код языка: ru, en и так далее."))
+                .setSaveConsumer(value -> values.setProperty("sttLanguage", value.trim()))
+                .build());
+        mic.addEntry(entries.startBooleanToggle(text("Слушать постоянно"), now.voiceAlways)
+                .setDefaultValue(false)
+                .setTooltip(text("Микрофон всегда включён, Дэнчик отвечает, когда вы назвали его по имени. "
+                        + "Всё, что вы говорите, отправляется на распознавание."))
+                .setSaveConsumer(value -> values.setProperty("voiceAlways", String.valueOf(value)))
+                .build());
+        mic.addEntry(entries.startIntSlider(text("Порог громкости микрофона"), now.micLevel, 100, 4000)
+                .setDefaultValue(700)
+                .setTooltip(text("Меньше: чувствительнее. Если ловит шум, поднимите, если не слышит вас, опустите."))
+                .setSaveConsumer(value -> values.setProperty("micLevel", String.valueOf(value)))
                 .build());
 
         ConfigCategory behavior = builder.getOrCreateCategory(text("Поведение"));

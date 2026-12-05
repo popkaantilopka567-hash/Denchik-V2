@@ -49,6 +49,39 @@ public class BrainTest {
         return b;
     }
 
+    static void narration() {
+        Brain br = brain(5);
+        br.think(snap(100, A, 5));
+        br.onEvent(new Event(Event.Type.PLAYER_HURT, A, "Vasya", ""));
+        br.onEvent(Event.world(Event.Type.NIGHTFALL, ""));
+        br.think(snap(160, A, 5));
+        var recent = br.recentEvents(8, 20 * 150);
+        check(!recent.isEmpty(), "events are logged");
+        check(recent.stream().anyMatch(t -> t.contains("Vasya")), "player name in narration");
+        check(Narrator.describe(Event.world(Event.Type.NIGHTFALL, "")) != null, "nightfall described");
+        check(br.recentEvents(1, 20 * 150).size() <= 1, "recent limit works");
+        br.remember(A, "Vasya", "дом у реки\tна севере");
+        br.think(snap(20 * 400, A, 5));
+        var past = br.memories(8, 20 * 150);
+        check(past.stream().anyMatch(t -> t.contains("дом у реки на севере")), "note remembered");
+    }
+
+    static void reactions() {
+        for (Event.Type t : new Event.Type[]{Event.Type.STARED, Event.Type.LOITER, Event.Type.CLOSE,
+                Event.Type.BED_BROKEN}) {
+            Brain br = brain(9);
+            br.think(snap(100, A, 2));
+            br.onEvent(new Event(t, A, "Vasya", ""));
+            check(Narrator.describe(new Event(t, A, "Vasya", "")) != null, t + " narrated");
+            check(br.recentEvents(4, 1000).size() == 1, t + " logged");
+        }
+        Brain br = brain(10);
+        br.think(snap(100, A, 2));
+        double before = br.relation(A, "Vasya").affinity;
+        br.onEvent(new Event(Event.Type.BED_BROKEN, A, "Vasya", ""));
+        check(br.relation(A, "Vasya").affinity < before, "broken bed hurts relation");
+    }
+
     static void items() {
         check(ItemKinds.of("diamond_pickaxe").equals("tool"), "pickaxe is a tool");
         check(ItemKinds.of("iron_axe").equals("weapon"), "axe is a weapon");
@@ -278,6 +311,8 @@ public class BrainTest {
         check(br.state() == State.SURVIVAL, "survival state");
 
         items();
+        narration();
+        reactions();
         retaliation();
         growth();
         jobs();

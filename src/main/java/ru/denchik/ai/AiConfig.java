@@ -27,6 +27,12 @@ public final class AiConfig {
     public final String fishModel;
     public final double fishSpeed;
     public final double voiceVolume;
+    public final String sttProvider;
+    public final String sttKey;
+    public final String sttModel;
+    public final String sttLanguage;
+    public final boolean voiceAlways;
+    public final int micLevel;
     public final boolean pranks;
     public final boolean scriptedLines;
     public final boolean sleepNeedsDenchik;
@@ -49,6 +55,12 @@ public final class AiConfig {
         fishModel = p.getProperty("fishModel", "").trim();
         fishSpeed = number(p, "fishSpeed", 1.0, 0.5, 2.0);
         voiceVolume = number(p, "voiceVolume", 1.0, 0, 2);
+        sttProvider = p.getProperty("sttProvider", "fish").trim().toLowerCase();
+        sttKey = p.getProperty("sttKey", "").trim();
+        sttModel = p.getProperty("sttModel", "").trim();
+        sttLanguage = p.getProperty("sttLanguage", "ru").trim().toLowerCase();
+        voiceAlways = "true".equalsIgnoreCase(p.getProperty("voiceAlways", "false").trim());
+        micLevel = (int) number(p, "micLevel", 700, 100, 8000);
         scriptedLines = !"false".equalsIgnoreCase(p.getProperty("scriptedLines", "true").trim());
         pranks = !"false".equalsIgnoreCase(p.getProperty("pranks", "true").trim());
         sleepNeedsDenchik = !"false".equalsIgnoreCase(p.getProperty("sleepNeedsDenchik", "true").trim());
@@ -71,6 +83,21 @@ public final class AiConfig {
     /** Озвучка включена, если указан ключ Fish Audio. */
     public boolean voiceReady() {
         return !fishKey.isEmpty();
+    }
+
+    /** Ключ для распознавания речи: свой, а если пусто, то от выбранного сервиса. */
+    public String sttApiKey() {
+        if (!sttKey.isEmpty()) return sttKey;
+        return sttProvider.equals("openai") ? apiKey : fishKey;
+    }
+
+    public boolean listenReady() {
+        return !sttApiKey().isEmpty();
+    }
+
+    public String sttModelName() {
+        if (!sttModel.isEmpty()) return sttModel;
+        return sttProvider.equals("openai") ? "whisper-1" : "transcribe-2-pro";
     }
 
     public String endpoint() {
@@ -147,6 +174,19 @@ public final class AiConfig {
                 + "# Скорость речи 0.5-2.0 и громкость 0.0-2.0\n"
                 + "fishSpeed=" + value(p, "fishSpeed", "1.0") + "\n"
                 + "voiceVolume=" + value(p, "voiceVolume", "1.0") + "\n"
+                + "\n# Голосовой ввод (микрофон): команда /denchik слушай или кнопка в меню заданий\n"
+                + "# sttProvider: fish (ключ Fish Audio) или openai (Whisper)\n"
+                + "sttProvider=" + value(p, "sttProvider", "fish") + "\n"
+                + "# Ключ для распознавания. Пусто: берётся fishKey или apiKey (для openai)\n"
+                + "sttKey=" + value(p, "sttKey", "") + "\n"
+                + "# Модель. Пусто: transcribe-2-pro для fish, whisper-1 для openai\n"
+                + "sttModel=" + value(p, "sttModel", "") + "\n"
+                + "sttLanguage=" + value(p, "sttLanguage", "ru") + "\n"
+                + "# true: микрофон слушает постоянно и реагирует, когда вы называете Дэнчика по имени. "
+                + "Речь отправляется на распознавание только когда вы говорите.\n"
+                + "voiceAlways=" + value(p, "voiceAlways", "false") + "\n"
+                + "# Порог громкости, с которого начинается запись (100-8000). Меньше: чувствительнее\n"
+                + "micLevel=" + value(p, "micLevel", "700") + "\n"
                 + "\n# Поведение\n"
                 + "# false: готовые реплики не произносятся сами, он говорит только словами нейросети (без неё молчит). "
                 + "Готовая реплика тогда служит лишь подсказкой, о чём сказать.\n"

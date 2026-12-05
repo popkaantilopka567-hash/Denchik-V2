@@ -117,6 +117,8 @@ final class Perception {
     }
 
     ItemEntity wantedItem;
+    /** Проверка, что вещь на земле лучше надетой брони: такую он подбирает издалека. */
+    java.util.function.Predicate<net.minecraft.world.item.ItemStack> armorUpgrade;
     LivingEntity interest;
     /** Только что замеченная ценная вещь; Companion забирает и обнуляет. */
     ItemEntity treasure;
@@ -309,6 +311,7 @@ final class Perception {
 
         wantedItem = null;
         boolean wantedIsGift = false;
+        boolean wantedIsUpgrade = false;
         nearbyItems.clear();
         admired.values().removeIf(time -> ticks - time > 20 * 600);
         rays = 0;
@@ -320,8 +323,10 @@ final class Perception {
             Claim claim = claim(body, item, ticks);
             boolean valuable = TREASURES.contains(id) && !admired.containsKey(item.getUUID());
             // Подарок важнее всего остального, даже если лежит чуть дальше.
-            boolean wanted = canCarry && claim != Claim.NONE && body.distanceTo(item) <= 9
-                    && (wantedItem == null || (claim == Claim.GIFT && !wantedIsGift));
+            boolean upgrade = armorUpgrade != null && armorUpgrade.test(item.getItem());
+            boolean wanted = canCarry && claim != Claim.NONE && body.distanceTo(item) <= (upgrade ? 12 : 9)
+                    && (wantedItem == null || (claim == Claim.GIFT && !wantedIsGift)
+                    || (upgrade && !wantedIsUpgrade && !wantedIsGift));
             if (!valuable && !wanted) continue;
             rays++;
             if (!body.hasLineOfSight(item)) continue;
@@ -332,6 +337,7 @@ final class Perception {
             if (wanted) {
                 wantedItem = item;
                 wantedIsGift = claim == Claim.GIFT;
+                wantedIsUpgrade = upgrade;
             }
         }
 

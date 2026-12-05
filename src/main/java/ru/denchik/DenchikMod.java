@@ -51,17 +51,31 @@ public class DenchikMod implements ModInitializer {
         FabricDefaultAttributeRegistry.register(DENCHIK, DenchikEntity.createDenchikAttributes());
         PayloadTypeRegistry.clientboundPlay().register(SayPayload.TYPE, SayPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(OpenJobsPayload.TYPE, OpenJobsPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(ListenPayload.TYPE, ListenPayload.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(JobPayload.TYPE, JobPayload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(VoicePayload.TYPE, VoicePayload.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(VoicePayload.TYPE, (payload, context) -> {
+            if (companion != null) companion.onChat(context.player(), payload.text(), payload.direct());
+        });
         ServerPlayNetworking.registerGlobalReceiver(JobPayload.TYPE, (payload, context) -> {
             if (companion != null) companion.onJobRequest(context.player(), payload.resource(), payload.amount());
         });
 
         // Сообщения игроков в чате: Дэнчик отвечает, если к нему обратились по имени или разговор уже идёт.
         net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
-            if (companion != null) companion.onChat(sender, message.signedContent());
+            if (companion != null) companion.onChat(sender, message.signedContent(), false);
         });
 
         net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> {
+            for (String word : new String[] {"слушай", "listen"}) {
+                dispatcher.register(net.minecraft.commands.Commands.literal("denchik")
+                        .then(net.minecraft.commands.Commands.literal(word).executes(context -> {
+                            net.minecraft.server.level.ServerPlayer player = context.getSource().getPlayerOrException();
+                            if (!ServerPlayNetworking.canSend(player, ListenPayload.TYPE)) return 0;
+                            ServerPlayNetworking.send(player, new ListenPayload());
+                            return 1;
+                        })));
+            }
             for (String word : new String[] {"вернись", "return"}) {
                 dispatcher.register(net.minecraft.commands.Commands.literal("denchik")
                         .then(net.minecraft.commands.Commands.literal(word).executes(context -> {
@@ -98,7 +112,7 @@ public class DenchikMod implements ModInitializer {
         });
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
             if (companion != null && player instanceof ServerPlayer serverPlayer) {
-                companion.onBlockBroken(serverPlayer, state);
+                companion.onBlockBroken(serverPlayer, pos, state);
             }
         });
         ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {

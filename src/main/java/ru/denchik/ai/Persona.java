@@ -71,7 +71,7 @@ public final class Persona {
     }
 
     /** Ответ в чате: что сказать и какое действие выполнить. */
-    public record Reply(String say, String action, String resource, int amount) {
+    public record Reply(String say, String action, String resource, int amount, String note) {
     }
 
     /** Правила, как нейросети понимать просьбы игрока и отвечать. resources — список «id (название)». */
@@ -86,7 +86,9 @@ public final class Persona {
                 - free: гулять самому по себе;
                 - mine: добыть ресурс. Добавь "resource" из списка и "amount" от 1 до 64. Ресурсы: %s;
                 - build: поставить блоки из рюкзака туда, куда смотрит игрок. Добавь "amount" от 1 до 16;
-                - cancel: отменить текущее задание.
+                - cancel: отменить текущее задание;
+                - remember: игрок просит запомнить факт («запомни…», «не забудь…»). Добавь "note": короткая запись о факте от третьего лица, до 140 символов.
+                Раздел «Долгая память» в обстановке — это то, что ты действительно помнишь. Если игрок спрашивает «помнишь…», опирайся на него и на недавние события, ничего не выдумывай: нет записи — честно скажи, что не помнишь.
                 Если просьбу выполнить нельзя (нет такого ресурса, ты не умеешь это), поставь none и скажи об этом в роли.
                 Не обещай в say того, чего нет в action: если action none, не говори, что уже идёшь или делаешь.
                 Игрок общается словами, так что «пойдём», «иди за мной» это follow, «подожди тут» это stay, «накопай камня» это mine.
@@ -100,6 +102,7 @@ public final class Persona {
         String action = "none";
         String resource = "";
         int amount = 0;
+        String note = "";
         int open = raw.indexOf('{');
         int close = raw.lastIndexOf('}');
         if (open >= 0 && close > open) {
@@ -112,6 +115,7 @@ public final class Persona {
                 if (json.has("resource") && !json.get("resource").isJsonNull()) {
                     resource = json.get("resource").getAsString().trim().toLowerCase();
                 }
+                if (json.has("note") && !json.get("note").isJsonNull()) note = json.get("note").getAsString().trim();
                 if (json.has("amount") && !json.get("amount").isJsonNull()) amount = json.get("amount").getAsInt();
             } catch (RuntimeException e) {
                 return null; // сломанный JSON лучше пропустить, чем произнести
@@ -121,6 +125,6 @@ public final class Persona {
         }
         say = clean(say);
         if (say == null && action.equals("none")) return null;
-        return new Reply(say, action, resource, amount);
+        return new Reply(say, action, resource, amount, note);
     }
 }
