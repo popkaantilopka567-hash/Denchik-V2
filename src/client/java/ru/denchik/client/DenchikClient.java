@@ -15,6 +15,7 @@ import ru.denchik.SayPayload;
 public class DenchikClient implements ClientModInitializer {
     private static boolean disclaimerShown;
     private static int voiceTick;
+    private static boolean pttWasDown;
 
     @Override
     public void onInitializeClient() {
@@ -28,9 +29,16 @@ public class DenchikClient implements ClientModInitializer {
         // Дисклеймер при каждом запуске игры: показывается перед первым главным меню.
         // Режим «слушать постоянно» следует настройке, которую можно менять в игре.
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ru.denchik.ai.AiConfig config = ru.denchik.ai.AiConfig.get();
+            // Push-to-talk: клавиша действует, только пока нет открытых меню и чата.
+            boolean down = client.player != null && config.pushToTalk && client.gui.screen() == null
+                    && PushToTalk.down(config.pttKey);
+            if (down && !pttWasDown) Mic.pttStart();
+            if (!down && pttWasDown) Mic.pttStop();
+            pttWasDown = down;
             if (client.player == null || ++voiceTick < 40) return;
             voiceTick = 0;
-            Mic.setAlways(ru.denchik.ai.AiConfig.get().voiceAlways);
+            Mic.setAlways(config.voiceAlways && !config.pushToTalk);
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (!disclaimerShown && client.gui.screen() instanceof TitleScreen title) {

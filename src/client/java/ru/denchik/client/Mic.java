@@ -192,6 +192,94 @@ final class Mic {
         thread.start();
     }
 
+    private static volatile boolean pttHeld;
+
+    /** Нажали клавишу push-to-talk: идёт запись, пока она зажата. */
+    static void pttStart() {
+        if (busy || paused) return;
+        AiConfig config = AiConfig.get();
+        if (!config.listenReady()) {
+            tell("Для голосового ввода нужен ключ: Mod Menu -> Дэнчик -> Голосовой ввод.");
+            return;
+        }
+        busy = true;
+        always = false;
+        stop = false;
+        pttHeld = true;
+        Thread thread = new Thread(() -> {
+            byte[] pcm = null;
+            try {
+                pcm = capture(config);
+            } finally {
+                if (pcm == null) {
+                    state = 0;
+                    busy = false;
+                    worker = null;
+                }
+            }
+            if (pcm == null) return;
+            try {
+                recognize(pcm, true);
+            } finally {
+                state = 0;
+                busy = false;
+                worker = null;
+            }
+        }, "denchik-mic-ptt");
+        worker = thread;
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** Отпустили клавишу: запись заканчивается и фраза уходит на распознавание. */
+    static void pttStop() {
+        pttHeld = false;
+    }
+
+    static boolean pttActive() {
+        return pttHeld;
+    }
+
+    /** Пишет звук, пока зажата клавиша (не дольше 30 секунд). null, если слишком коротко или микрофон недоступен. */
+    private static byte[] capture(AiConfig config) {
+        TargetDataLine line;
+        try {
+            line = openLine(config);
+        } catch (LineUnavailableException | IllegalArgumentException | SecurityException e) {
+            tell("Микрофон недоступен. Проверьте, что он подключён и игре разрешён доступ к нему.");
+            pttHeld = false;
+            return null;
+        }
+        try {
+            line.start();
+            state = 1;
+            byte[] chunk = new byte[CHUNK];
+            ByteArrayOutputStream sound = new ByteArrayOutputStream();
+            double loudest = 0;
+            long end = System.currentTimeMillis() + 30000;
+            while (pttHeld && !stop && System.currentTimeMillis() < end) {
+                int read = line.read(chunk, 0, chunk.length);
+                if (read <= 0) continue;
+                sound.write(chunk, 0, read);
+                double level = rms(chunk, read);
+                liveLevel = level;
+                loudest = Math.max(loudest, level);
+            }
+            pttHeld = false;
+            // Короткий тычок по клавише или тишина: не отправляем.
+            if (sound.size() < RATE * 2 * 0.4) return null;
+            if (loudest < 60) {
+                tell("Микрофон почти ничего не уловил. Проверьте устройство в меню заданий -> «Настроить микрофон».");
+                return null;
+            }
+            state = 2;
+            return sound.toByteArray();
+        } finally {
+            line.stop();
+            line.close();
+        }
+    }
+
     /** Режим «слушать постоянно» включается и выключается настройкой. */
     static void setAlways(boolean on) {
         if (on == (busy && always)) return;

@@ -41,6 +41,8 @@ final class SettingsScreen {
         values.setProperty("voiceAlways", String.valueOf(now.voiceAlways));
         values.setProperty("micLevel", String.valueOf(now.micLevel));
         values.setProperty("micDevice", now.micDevice);
+        values.setProperty("pushToTalk", String.valueOf(now.pushToTalk));
+        values.setProperty("pttKey", now.pttKey);
         values.setProperty("pranks", String.valueOf(now.pranks));
         values.setProperty("scriptedLines", String.valueOf(now.scriptedLines));
         values.setProperty("sleepNeedsDenchik", String.valueOf(now.sleepNeedsDenchik));
@@ -141,6 +143,18 @@ final class SettingsScreen {
                 .setTooltip(text("Микрофон всегда включён, Дэнчик отвечает, когда вы назвали его по имени. "
                         + "Всё, что вы говорите, отправляется на распознавание."))
                 .setSaveConsumer(value -> values.setProperty("voiceAlways", String.valueOf(value)))
+                .build());
+        mic.addEntry(entries.startBooleanToggle(text("Push-to-talk"), now.pushToTalk)
+                .setDefaultValue(false)
+                .setTooltip(text("Говорите, пока зажата клавиша; отпустили: фраза отправлена Дэнчику. "
+                        + "Работает вместо «Слушать постоянно», когда нет открытых меню и чата."))
+                .setSaveConsumer(value -> values.setProperty("pushToTalk", String.valueOf(value)))
+                .build());
+        mic.addEntry(entries.startStrField(text("Клавиша push-to-talk"), now.pttKey)
+                .setDefaultValue("V")
+                .setTooltip(text("Буква или цифра (V), F1-F12, LEFT_ALT, RIGHT_ALT, LEFT_CONTROL, CAPS_LOCK, "
+                        + "GRAVE_ACCENT, MOUSE4, MOUSE5, MIDDLE."))
+                .setSaveConsumer(value -> values.setProperty("pttKey", value.trim()))
                 .build());
         mic.addEntry(entries.startIntSlider(text("Порог громкости микрофона"), now.micLevel, 100, 4000)
                 .setDefaultValue(700)

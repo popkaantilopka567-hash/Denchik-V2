@@ -156,12 +156,18 @@ final class Movement {
             Node node = path.getNode(index);
             double dx = node.x + 0.5 - body.getX();
             double dz = node.z + 0.5 - body.getZ();
-            if (dx * dx + dz * dz < 1.0 && Math.abs(node.y - body.getY()) < 1.2) {
+            // Только узлы на своём уровне: узел ступеньки вверх или вниз должен пройти навигатор сам, иначе не запрыгнет.
+            if (dx * dx + dz * dz < 1.0 && Math.abs(node.y - body.getY()) < 0.6) {
                 path.advance();
                 index = path.getNextNodeIndex();
             } else {
                 break;
             }
+        }
+        // Следующий узел выше или ниже: подъём и спуск целиком на навигаторе.
+        if (path.getNode(index).y != floor || !body.onGround()) {
+            body.steer = null;
+            return;
         }
         if (ticks % 2 != 0 && body.steer != null) return;
         Vec3 best = null;

@@ -445,9 +445,9 @@ public final class Companion {
         boolean sneakAlong = target != null && target.isShiftKeyDown() && body.distanceTo(target) < 8
                 && (action == Action.FOLLOW || action == Action.WATCH || action == Action.APPROACH);
         boolean wiggle = ticks < wiggleUntil && (ticks / 4) % 2 == 0;
-        boolean crouch = sneakAlong || wiggle;
+        boolean crouch = sneakAlong || wiggle || ticks < crouchUntil;
         body.setPose(crouch ? Pose.CROUCHING : Pose.STANDING);
-        body.setSitting(action == Action.REST && body.onGround() && !body.isInWater() && !crouch);
+        body.setSitting((action == Action.REST || ticks < sitUntil) && body.onGround() && !body.isInWater() && !crouch);
         // Стоя без дела, иногда чешет голову, потягивается или разглядывает руку.
         if ((action == Action.IDLE || action == Action.WATCH || action == Action.STAY || action == Action.WALK)
                 && movement.arrived() && !body.gesturing() && body.getRandom().nextInt(140) == 0) {
@@ -456,6 +456,7 @@ public final class Companion {
             body.play(habits[body.getRandom().nextInt(habits.length)]);
         }
 
+        if (commandBehavior(level, action)) return;
         switch (action) {
             case FOLLOW, APPROACH -> {
                 if (target == null) break;
@@ -585,6 +586,7 @@ public final class Companion {
     public boolean onJobRequest(ServerPlayer player, String resource, int amount) {
         if (body == null || brain.downed() || !near(player, 40)) return false;
         if (resource.equals("cancel")) {
+            endCommands();
             stopDigging();
             brain.cancelJob();
             mining = null;
@@ -1732,6 +1734,7 @@ public final class Companion {
             }
         }
         if (body == null || !near(player, 16)) return;
+        coopStart(player, block);
         if (block.endsWith("_ore") || block.equals("ancient_debris")) {
             event(Event.Type.PLAYER_MINED_ORE, player, block);
         } else if (block.endsWith("_log") || block.endsWith("_stem")) {
@@ -1819,6 +1822,18 @@ public final class Companion {
     }
 
     private PendingChat pendingChat;
+    private long sitUntil;
+    private long guardUntil;
+    private UUID guardPlayer;
+    private long sweepUntil;
+    private long sweepSeen;
+    private boolean sweeping;
+    private UUID sweepPlayer;
+    private long coopUntil;
+    private UUID coopPlayer;
+    /** Что лежало в рюкзаке перед совместной добычей: разница после неё отдаётся игроку. */
+    private Map<String, Integer> coopBase;
+    private long crouchUntil;
     private final Map<UUID, java.util.ArrayDeque<LlmClient.Message>> chats = new HashMap<>();
     private final Map<UUID, Long> lastChat = new HashMap<>();
     private final Map<UUID, Long> lastReply = new HashMap<>();
@@ -1939,6 +1954,272 @@ public final class Companion {
         }
     }
 
+    private void endCommands() {
+        guardUntil = 0;
+        sweepUntil = 0;
+        sweeping = false;
+        coopUntil = 0;
+        coopBase = null;
+    }
+
+    private boolean hasWeaponOrArmor() {
+        if (weaponIndex() >= 0) return true;
+        for (EquipmentSlot slot : ARMOR_SLOTS) if (!body.getItemBySlot(slot).isEmpty()) return true;
+        return false;
+    }
+
+    private Map<String, Integer> backpackCounts() {
+        Map<String, Integer> counts = new HashMap<>();
+        for (ItemStack stack : backpack) counts.merge(path(stack), stack.getCount(), Integer::sum);
+        return counts;
+    }
+
+    /** Игрок начал копать при включённой совместной добыче: Дэнчик берёт тот же ресурс. */
+    private void coopStart(ServerPlayer player, String block) {
+        if (ticks >= coopUntil || !player.getUUID().equals(coopPlayer) || brain.job() != null || coopBase != null
+                || brain.downed()) {
+            return;
+        }
+        for (Map.Entry<String, java.util.Set<String>> entry : MiningJob.RESOURCES.entrySet()) {
+            if (!MiningJob.LABELS.containsKey(entry.getKey()) || !entry.getValue().contains(block)) continue;
+            Map<String, Integer> base = backpackCounts();
+            if (onJobRequest(player, entry.getKey(), 16)) coopBase = base;
+            return;
+        }
+    }
+
+    /** Ближайшая бесхозная вещь вокруг: то, что можно подобрать. */
+    private ItemEntity nearestFreeItem(ServerLevel level) {
+        ItemEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, body.getBoundingBox().inflate(24, 8, 24),
+                e -> !e.isRemoved() && !e.hasPickUpDelay())) {
+            if (perception.claim(body, item, ticks) == Perception.Claim.NONE) continue;
+            double distance = body.distanceToSqr(item);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = item;
+            }
+        }
+        return best;
+    }
+
+    private LivingEntity enemyNear(ServerLevel level, ServerPlayer guarded) {
+        LivingEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, guarded.getBoundingBox().inflate(12, 5, 12),
+                x -> x instanceof Enemy && x.isAlive() && !path(x).equals("creeper"))) {
+            double distance = e.distanceToSqr(guarded);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Команды игрока, которые идут поверх решений мозга: охрана, сбор вещей, совместная добыча.
+     * true: тик занят ими. При бегстве, еде и ответных ударах мозг главнее.
+     */
+    private boolean commandBehavior(ServerLevel level, Action action) {
+        if (action == Action.FLEE || action == Action.EAT || action == Action.RETALIATE || action == Action.SLAP
+                || action == Action.MINE || action == Action.BUILD) {
+            return false;
+        }
+        if (guardUntil != 0) {
+            ServerPlayer guarded = guardPlayer == null ? null : server.getPlayerList().getPlayer(guardPlayer);
+            if (ticks >= guardUntil || guarded == null || guarded.level() != level) {
+                guardUntil = 0;
+                if (guarded != null) deliver("Моя вахта закончилась, дальше сам.", guarded);
+            } else {
+                guardTick(level, guarded);
+                return true;
+            }
+        }
+        if (sweepUntil != 0 || sweeping) {
+            ServerPlayer owner = sweepPlayer == null ? null : server.getPlayerList().getPlayer(sweepPlayer);
+            if (owner == null || owner.level() != level) {
+                sweepUntil = 0;
+                sweeping = false;
+            } else {
+                sweepTick(level, owner);
+                return true;
+            }
+        }
+        if (coopBase != null && brain.job() == null) {
+            ServerPlayer partner = coopPlayer == null ? null : server.getPlayerList().getPlayer(coopPlayer);
+            if (partner == null || partner.level() != level) {
+                coopBase = null;
+            } else {
+                movement.look(partner, 2);
+                if (body.distanceTo(partner) > 2.5) {
+                    movement.go(partner.position(), Movement.Gait.SPRINT);
+                    if (movement.hopeless() && body.distanceTo(partner) > 10 && partner.onGround()) teleportNear(partner);
+                } else {
+                    movement.stop();
+                    giveMined(level, partner);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void guardTick(ServerLevel level, ServerPlayer guarded) {
+        if (ticks % 40 == 0) {
+            equipWeapon();
+            equipArmor();
+        }
+        LivingEntity enemy = enemyNear(level, guarded);
+        boolean healthy = body.getHealth() > body.getMaxHealth() * 0.4f;
+        if (enemy != null && healthy) {
+            attack(level, enemy, 14);
+            return;
+        }
+        double distance = body.distanceTo(guarded);
+        if (distance <= 4) {
+            movement.stop();
+            if (enemy != null) movement.look(enemy, 2);
+            else movement.glanceAround(level, false);
+        } else {
+            movement.go(guarded.position(), distance > 9 || guarded.isSprinting() ? Movement.Gait.SPRINT : Movement.Gait.WALK);
+            if (movement.hopeless() && distance > 10 && guarded.onGround()) teleportNear(guarded);
+        }
+    }
+
+    private void sweepTick(ServerLevel level, ServerPlayer owner) {
+        if (!sweeping && sweepUntil != 0) {
+            ItemEntity item = nearestFreeItem(level);
+            boolean full = backpack.size() >= BACKPACK_SIZE;
+            if (item != null && !full && ticks < sweepUntil) {
+                sweepSeen = ticks;
+                movement.look(item, 2);
+                movement.go(item.position(), Movement.Gait.SPRINT);
+                if (movement.hopeless()) perception.ignore(item);
+                return;
+            }
+            // Вещей не видно: ещё пару секунд ждёт, вдруг они долетят, потом несёт добычу.
+            if (item == null && !full && ticks < sweepUntil && ticks - sweepSeen < 40) {
+                movement.stop();
+                return;
+            }
+            sweeping = true;
+            sweepUntil = 0;
+        }
+        if (loot.isEmpty()) {
+            sweeping = false;
+            movement.stop();
+            deliver("Вокруг ничего не нашёл.", owner);
+            return;
+        }
+        deliver(level, owner);
+        if (loot.isEmpty()) {
+            sweeping = false;
+            deliver("Всё собрал и отдал.", owner);
+        }
+    }
+
+    /** Отдаёт игроку то, что добыл сверх прежнего содержимого рюкзака. */
+    private void giveMined(ServerLevel level, ServerPlayer partner) {
+        Map<String, Integer> base = coopBase == null ? Map.of() : coopBase;
+        Map<String, Integer> now = backpackCounts();
+        boolean gave = false;
+        for (Map.Entry<String, Integer> entry : now.entrySet()) {
+            int extra = entry.getValue() - base.getOrDefault(entry.getKey(), 0);
+            if (extra > 0 && handOver(partner, entry.getKey(), extra, true)) gave = true;
+        }
+        coopBase = null;
+        if (gave) {
+            body.play(Gesture.CHEER);
+            event(Event.Type.HELPED_DELIVER, partner, "");
+        }
+    }
+
+    private boolean hasCommand() {
+        return guardUntil != 0 || sweepUntil != 0 || sweeping || coopUntil > ticks;
+    }
+
+    /** Ближайший сундук или бочка в 5 блоках от Дэнчика, как контейнер; null, если рядом нет. */
+    private net.minecraft.world.Container nearbyChest() {
+        ServerLevel level = (ServerLevel) body.level();
+        BlockPos center = body.blockPosition();
+        net.minecraft.world.Container best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-5, -2, -5), center.offset(5, 2, 5))) {
+            String block = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath();
+            if (!(block.equals("chest") || block.equals("trapped_chest") || block.equals("barrel"))) continue;
+            if (!(level.getBlockEntity(pos) instanceof net.minecraft.world.Container container)) continue;
+            double distance = pos.distSqr(center);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = container;
+            }
+        }
+        return best;
+    }
+
+    /** Кладёт предметы в сундук или достаёт из него. what: id, часть названия или all. */
+    private boolean chestTransfer(String what, int amount, boolean put) {
+        net.minecraft.world.Container chest = nearbyChest();
+        if (chest == null) return false;
+        String key = what == null ? "" : what.trim().toLowerCase().replace(' ', '_');
+        boolean everything = key.isEmpty() || key.equals("all") || key.equals("everything");
+        int left = amount <= 0 ? Integer.MAX_VALUE : amount;
+        boolean moved = false;
+        if (put) {
+            for (ItemStack stack : new ArrayList<>(backpack)) {
+                if (left <= 0) break;
+                if (!everything && !path(stack).contains(key)) continue;
+                // Оружие и еда нужны ему самому: «всё» их не трогает, а прямая просьба трогает.
+                if (everything && (isWeapon(stack) || isGoodFood(stack) || path(stack).equals("torch"))) continue;
+                ItemStack part = stack.split(Math.min(left, stack.getCount()));
+                int before = part.getCount();
+                insertInto(chest, part);
+                int placed = before - part.getCount();
+                left -= placed;
+                if (!part.isEmpty()) stack.grow(part.getCount()); // не влезло: возвращается в рюкзак
+                if (stack.isEmpty()) {
+                    backpack.removeIf(kept -> kept == stack);
+                    loot.removeIf(kept -> kept == stack);
+                }
+                moved |= placed > 0;
+            }
+        } else {
+            if (everything) return false; // забрать «всё» нельзя: рюкзак мал, пусть назовёт предмет
+            for (int slot = 0; slot < chest.getContainerSize() && left > 0; slot++) {
+                ItemStack inside = chest.getItem(slot);
+                if (inside.isEmpty() || !path(inside).contains(key)) continue;
+                int count = Math.min(left, inside.getCount());
+                ItemStack part = inside.split(count);
+                left -= count;
+                stash(part);
+                moved = true;
+            }
+        }
+        if (moved) {
+            chest.setChanged();
+            body.swingForAttack(InteractionHand.MAIN_HAND);
+        }
+        return moved;
+    }
+
+    private static void insertInto(net.minecraft.world.Container chest, ItemStack stack) {
+        for (int slot = 0; slot < chest.getContainerSize() && !stack.isEmpty(); slot++) {
+            ItemStack inside = chest.getItem(slot);
+            if (inside.isEmpty() || !ItemStack.isSameItemSameComponents(inside, stack)) continue;
+            int moved = Math.min(inside.getMaxStackSize() - inside.getCount(), stack.getCount());
+            inside.grow(moved);
+            stack.shrink(moved);
+        }
+        for (int slot = 0; slot < chest.getContainerSize() && !stack.isEmpty(); slot++) {
+            if (chest.getItem(slot).isEmpty()) {
+                chest.setItem(slot, stack.copy());
+                stack.setCount(0);
+            }
+        }
+    }
+
     /** Приводит название ресурса от нейросети (oak_log, logs, дерево…) к ключу из меню; null, если такого нет. */
     private static String normalizeResource(String raw) {
         if (raw == null) return null;
@@ -2011,7 +2292,58 @@ public final class Companion {
     /** Выполняет действие, которое нейросеть выбрала по просьбе игрока. Все проверки как у обычных просьб. */
     private boolean execute(ServerPlayer player, Persona.Reply reply) {
         if (body == null || !near(player, 40)) return false;
+        if (!reply.action().equals("sit") && !reply.action().equals("none")) sitUntil = 0;
         switch (reply.action()) {
+            case "come", "follow", "stay", "free", "mine", "build", "cancel", "sit" -> endCommands();
+            default -> {
+            }
+        }
+        switch (reply.action()) {
+            case "sit" -> {
+                if (brain.threat().level() != ThreatDetector.Level.CALM) return false;
+                if (!brain.setMode(Mode.STAY, player.getUUID(), name(player))) return false;
+                sitUntil = ticks + 20 * 180;
+                return true;
+            }
+            case "stand" -> {
+                sitUntil = 0;
+                body.play(Gesture.STRETCH);
+                return true;
+            }
+            case "crouch" -> {
+                crouchUntil = ticks + 20 * 6;
+                return true;
+            }
+            case "guard" -> {
+                if (!hasWeaponOrArmor()) return false;
+                int minutes = Math.max(1, Math.min(15, reply.amount() <= 0 ? 5 : reply.amount()));
+                endCommands();
+                guardUntil = ticks + 20L * 60 * minutes;
+                guardPlayer = player.getUUID();
+                brain.setMode(Mode.FOLLOW, player.getUUID(), name(player));
+                body.play(Gesture.NOD);
+                return true;
+            }
+            case "sweep" -> {
+                if (backpack.size() >= BACKPACK_SIZE || nearestFreeItem((ServerLevel) body.level()) == null) return false;
+                endCommands();
+                sweepUntil = ticks + 20 * 60;
+                sweepSeen = ticks;
+                sweepPlayer = player.getUUID();
+                body.play(Gesture.NOD);
+                return true;
+            }
+            case "coop" -> {
+                endCommands();
+                coopUntil = ticks + 20L * 60 * 10;
+                coopPlayer = player.getUUID();
+                brain.setMode(Mode.FOLLOW, player.getUUID(), name(player));
+                body.play(Gesture.NOD);
+                return true;
+            }
+            case "put", "take" -> {
+                return chestTransfer(reply.resource(), reply.amount(), reply.action().equals("put"));
+            }
             case "come" -> {
                 if (!brain.recall(player.getUUID(), name(player))) return false;
                 urgent = true;
@@ -2175,6 +2507,14 @@ public final class Companion {
         else if (player.isSprinting()) b.append(", бежит");
         if (player.isInWater()) b.append(", в воде");
         b.append("\n");
+        b.append("- Твои координаты: ").append(body.getBlockX()).append(" ").append(body.getBlockY()).append(" ")
+                .append(body.getBlockZ()).append("; игрока: ").append(player.getBlockX()).append(" ")
+                .append(player.getBlockY()).append(" ").append(player.getBlockZ()).append("\n");
+        if (s != null) {
+            b.append("- Измерение: ").append(s.dimension)
+                    .append(s.thundering ? ", гроза" : s.raining ? ", идёт дождь" : ", без осадков").append("\n");
+        }
+        if (nearbyChest() != null) b.append("- Рядом есть сундук или бочка (можно положить или достать вещи)\n");
         int others = 0;
         for (ServerPlayer other : ((ServerLevel) body.level()).players()) {
             if (other != player && body.distanceTo(other) < 40) others++;
@@ -2235,6 +2575,12 @@ public final class Companion {
         if (!past.isEmpty()) {
             b.append("- Долгая память (что ты помнишь из прошлого):\n");
             for (String old : past) b.append("  * ").append(old).append("\n");
+        }
+        if (hasCommand()) {
+            if (guardUntil != 0) b.append("- Ты охраняешь игрока: держишься рядом и бьёшь враждебных мобов, ещё ")
+                    .append(Math.max(1, (guardUntil - ticks) / 1200)).append(" мин\n");
+            if (sweepUntil != 0 || sweeping) b.append("- Ты собираешь вещи вокруг, чтобы отнести игроку\n");
+            if (coopUntil > ticks) b.append("- Ты добываешь вместе с игроком: что он копает, то и ты, добытое отдашь ему\n");
         }
         Brain.Job task = brain.job();
         if (task != null && task.player() != null) {

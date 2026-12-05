@@ -34,6 +34,8 @@ public final class AiConfig {
     public final boolean voiceAlways;
     public final int micLevel;
     public final String micDevice;
+    public final boolean pushToTalk;
+    public final String pttKey;
     public final boolean pranks;
     public final boolean scriptedLines;
     public final boolean sleepNeedsDenchik;
@@ -63,6 +65,8 @@ public final class AiConfig {
         voiceAlways = "true".equalsIgnoreCase(p.getProperty("voiceAlways", "false").trim());
         micLevel = (int) number(p, "micLevel", 700, 100, 8000);
         micDevice = p.getProperty("micDevice", "").trim();
+        pushToTalk = "true".equalsIgnoreCase(p.getProperty("pushToTalk", "false").trim());
+        pttKey = p.getProperty("pttKey", "V").trim().toUpperCase();
         scriptedLines = !"false".equalsIgnoreCase(p.getProperty("scriptedLines", "true").trim());
         pranks = !"false".equalsIgnoreCase(p.getProperty("pranks", "true").trim());
         sleepNeedsDenchik = !"false".equalsIgnoreCase(p.getProperty("sleepNeedsDenchik", "true").trim());
@@ -191,6 +195,10 @@ public final class AiConfig {
                 + "micLevel=" + value(p, "micLevel", "700") + "\n"
                 + "# Микрофон: часть названия устройства, пусто = по умолчанию. Выбирается в меню заданий -> Настроить микрофон\n"
                 + "micDevice=" + value(p, "micDevice", "") + "\n"
+                + "# Push-to-talk: микрофон пишет, пока зажата клавиша, и отпускание отправляет фразу. true или false\n"
+                + "pushToTalk=" + value(p, "pushToTalk", "false") + "\n"
+                + "# Клавиша: буква или цифра (V), F1-F12, LEFT_ALT, RIGHT_ALT, LEFT_CONTROL, CAPS_LOCK, GRAVE_ACCENT (ё), MOUSE4, MOUSE5, MIDDLE\n"
+                + "pttKey=" + value(p, "pttKey", "V") + "\n"
                 + "\n# Поведение\n"
                 + "# false: готовые реплики не произносятся сами, он говорит только словами нейросети (без неё молчит). "
                 + "Готовая реплика тогда служит лишь подсказкой, о чём сказать.\n"
