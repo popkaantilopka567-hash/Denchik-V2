@@ -2,6 +2,10 @@ package ru.denchik.client;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import javax.sound.sampled.DataLine;
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.LineUnavailableException;
@@ -28,12 +32,125 @@ final class Mic {
     private static volatile boolean busy;
     private static volatile boolean always;
     private static volatile boolean stop;
+    private static volatile boolean paused;
+    private static volatile Thread worker;
+    /** 0 - тихо, 1 - слышит речь, 2 - распознаёт. По нему рисуется значок у хотбара. */
+    private static volatile int state;
+    private static volatile double peak;
+    private static volatile double liveLevel;
+    private static volatile boolean monitoring;
+    private static final double[] history = new double[200];
+    private static int historyAt;
 
     private Mic() {
     }
 
     static boolean running() {
         return busy;
+    }
+
+    static int state() {
+        return state;
+    }
+
+    static double liveLevel() {
+        return liveLevel;
+    }
+
+    /** Названия микрофонов, которые видит Java. */
+    static List<String> devices() {
+        List<String> names = new ArrayList<>();
+        try {
+            for (Mixer.Info info : AudioSystem.getMixerInfo()) {
+                Mixer mixer = AudioSystem.getMixer(info);
+                if (mixer.isLineSupported(new DataLine.Info(TargetDataLine.class, FORMAT))
+                        && !names.contains(info.getName())) {
+                    names.add(info.getName());
+                }
+            }
+        } catch (RuntimeException e) {
+            DenchikMod.LOG.warn("Не удалось получить список микрофонов: {}", e.toString());
+        }
+        return names;
+    }
+
+    private static TargetDataLine openLine(AiConfig config) throws LineUnavailableException {
+        TargetDataLine line = null;
+        String wanted = config.micDevice.toLowerCase();
+        if (!wanted.isEmpty()) {
+            for (Mixer.Info info : AudioSystem.getMixerInfo()) {
+                if (!info.getName().toLowerCase().contains(wanted)) continue;
+                Mixer mixer = AudioSystem.getMixer(info);
+                DataLine.Info wantedLine = new DataLine.Info(TargetDataLine.class, FORMAT);
+                if (!mixer.isLineSupported(wantedLine)) continue;
+                line = (TargetDataLine) mixer.getLine(wantedLine);
+                break;
+            }
+        }
+        if (line == null) line = AudioSystem.getTargetDataLine(FORMAT);
+        line.open(FORMAT, CHUNK * 8);
+        return line;
+    }
+
+    /** На время настройки микрофона обычное прослушивание отдыхает, чтобы не занимать устройство. */
+    static void pause(boolean on) {
+        paused = on;
+        if (on) {
+            stop = true;
+            Thread current = worker;
+            if (current != null) {
+                try {
+                    current.join(800);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+
+    /** Живой уровень громкости для экрана настройки. */
+    static void monitor(boolean on) {
+        if (!on) {
+            monitoring = false;
+            return;
+        }
+        if (monitoring) return;
+        monitoring = true;
+        Thread thread = new Thread(() -> {
+            TargetDataLine line = null;
+            try {
+                line = openLine(AiConfig.get());
+                line.start();
+                byte[] chunk = new byte[CHUNK];
+                while (monitoring) {
+                    int read = line.read(chunk, 0, chunk.length);
+                    if (read <= 0) continue;
+                    double level = rms(chunk, read);
+                    liveLevel = level;
+                    history[historyAt++ % history.length] = level;
+                }
+            } catch (LineUnavailableException | IllegalArgumentException | SecurityException e) {
+                liveLevel = -1;
+            } finally {
+                monitoring = false;
+                if (line != null) {
+                    line.stop();
+                    line.close();
+                }
+            }
+        }, "denchik-mic-monitor");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** Подбирает порог по последним 10 секундам: между фоновым шумом и вашей речью. -1, если речи не было слышно. */
+    static int suggestLevel() {
+        double[] sorted = history.clone();
+        java.util.Arrays.sort(sorted);
+        double floor = sorted[(int) (sorted.length * 0.15)];
+        double loud = sorted[(int) (sorted.length * 0.95)];
+        if (loud < Math.max(60, floor * 1.8)) return -1;
+        return (int) Math.max(100, Math.min(4000, floor + (loud - floor) * 0.22));
     }
 
     /** Одна фраза: по команде или кнопке. Название обращаться не нужно. */
@@ -44,22 +161,33 @@ final class Mic {
             tell("Для голосового ввода нужен ключ: Mod Menu -> Дэнчик -> Голосовой ввод.");
             return;
         }
+        if (paused) {
+            tell("Идёт настройка микрофона, закройте её и повторите.");
+            return;
+        }
         busy = true;
         always = false;
         stop = false;
         Thread thread = new Thread(() -> {
             try {
                 tell("Слушаю... говорите.");
+                peak = 0;
                 byte[] pcm = record(true);
                 if (pcm == null) {
-                    tell("Ничего не услышал.");
+                    if (!stop) {
+                        tell("Ничего не услышал: самый громкий звук был " + (int) peak + ", а порог " + config.micLevel
+                                + ". Опустите порог: меню заданий -> «Настроить микрофон» -> «Авто».");
+                    }
                     return;
                 }
                 recognize(pcm, true);
             } finally {
+                state = 0;
                 busy = false;
+                worker = null;
             }
         }, "denchik-mic");
+        worker = thread;
         thread.setDaemon(true);
         thread.start();
     }
@@ -71,7 +199,7 @@ final class Mic {
             stop = true;
             return;
         }
-        if (busy || !AiConfig.get().listenReady()) return;
+        if (busy || paused || !AiConfig.get().listenReady()) return;
         busy = true;
         always = true;
         stop = false;
@@ -83,31 +211,36 @@ final class Mic {
                     if (pcm != null && !stop) recognize(pcm, false);
                 }
             } finally {
+                state = 0;
                 busy = false;
                 always = false;
+                worker = null;
             }
         }, "denchik-mic-always");
+        worker = thread;
         thread.setDaemon(true);
         thread.start();
     }
 
     private static void recognize(byte[] pcm, boolean direct) {
         AiConfig config = AiConfig.get();
+        state = 2;
         try {
             String text = Stt.transcribe(config, Stt.wav(pcm, RATE)).get(35, java.util.concurrent.TimeUnit.SECONDS);
+            state = 0;
             if (text == null || text.isBlank()) {
-                if (direct) tell("Не разобрал речь.");
+                if (direct) tell("Не разобрал речь. Говорите чуть громче и ближе к микрофону.");
                 return;
             }
             String said = text.trim();
             Minecraft client = Minecraft.getInstance();
             client.execute(() -> {
                 if (client.player == null) return;
-                // В режиме постоянного прослушивания лишнее не показывается, пока не назвали имя.
                 client.player.sendSystemMessage(Component.literal("Вы сказали: " + said));
                 ClientPlayNetworking.send(new VoicePayload(said, direct));
             });
         } catch (Exception e) {
+            state = 0;
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             DenchikMod.LOG.warn("Распознавание речи не удалось: {}", cause.getMessage());
             String reason = String.valueOf(cause.getMessage());
@@ -125,8 +258,7 @@ final class Mic {
         AiConfig config = AiConfig.get();
         TargetDataLine line;
         try {
-            line = AudioSystem.getTargetDataLine(FORMAT);
-            line.open(FORMAT, CHUNK * 8);
+            line = openLine(config);
         } catch (LineUnavailableException | IllegalArgumentException | SecurityException e) {
             tell("Микрофон недоступен. Проверьте, что он подключён и игре разрешён доступ к нему.");
             stop = true;
@@ -152,6 +284,8 @@ final class Mic {
                     continue;
                 }
                 double level = rms(chunk, read);
+                liveLevel = level;
+                if (level > peak) peak = level;
                 int threshold = config.micLevel;
                 if (!speaking) {
                     byte[] copy = java.util.Arrays.copyOf(chunk, read);
@@ -159,6 +293,7 @@ final class Mic {
                     if (preroll.size() > 6) preroll.poll(); // немного звука до начала речи, чтобы не обрезать слово
                     if (level > threshold) {
                         speaking = true;
+                        state = 1;
                         for (byte[] part : preroll) speech.writeBytes(part);
                         preroll.clear();
                     } else if (once && (waited += 50) > WAIT_MS) {
@@ -170,12 +305,14 @@ final class Mic {
                 total += 50;
                 quiet = level < threshold * 0.6 ? quiet + 50 : 0;
                 if (quiet >= SILENCE_MS || total >= MAX_MS) {
+                    state = 0;
                     // Слишком короткие щелчки и шорохи не считаются речью.
                     return total - quiet >= 400 ? speech.toByteArray() : null;
                 }
             }
             return null;
         } finally {
+            state = state == 2 ? 2 : 0;
             line.stop();
             line.close();
         }

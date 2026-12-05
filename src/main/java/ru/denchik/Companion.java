@@ -1812,7 +1812,13 @@ public final class Companion {
 
     // ------------------------------------------------------------------ чат и нейросеть
 
-    private static final String[] NAMES = {"дэнчик", "денчик", "данил", "данчик"};
+    private static final String[] NAMES = {"дэнч", "денч", "данч", "данил", "дэник", "деник", "dench", "denchik"};
+
+    /** Голосовая фраза, пришедшая, пока нейросеть отвечала на предыдущую: ждёт своей очереди, а не теряется. */
+    private record PendingChat(UUID player, String text, boolean direct) {
+    }
+
+    private PendingChat pendingChat;
     private final Map<UUID, java.util.ArrayDeque<LlmClient.Message>> chats = new HashMap<>();
     private final Map<UUID, Long> lastChat = new HashMap<>();
     private final Map<UUID, Long> lastReply = new HashMap<>();
@@ -1834,7 +1840,16 @@ public final class Companion {
 
     /** direct: игрок обращается к Дэнчику напрямую (голосом по кнопке), имя называть не обязательно. */
     public void onChat(ServerPlayer player, String raw, boolean direct) {
-        if (body == null || raw == null || brain.downed() || !body.isAlive() || !near(player, 64)) return;
+        if (raw == null) return;
+        if (body == null || brain.downed() || !body.isAlive() || !near(player, 64)) {
+            if (direct) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        body == null || !body.isAlive() ? "Дэнчика сейчас нет в мире."
+                                : brain.downed() ? "Дэнчик без сознания, не до разговоров."
+                                : "Дэнчик слишком далеко и вас не слышит. Позовите его: /denchik вернись"));
+            }
+            return;
+        }
         String text = raw.trim();
         if (text.isEmpty() || text.startsWith("/")) return;
         String lower = text.toLowerCase();
@@ -1843,6 +1858,7 @@ public final class Companion {
         Long answered = lastReply.get(id);
         boolean talking = answered != null && ticks - answered < 20 * 40 && near(player, 16);
         if (!addressed && !talking) return;
+        DenchikMod.LOG.info("{} говорит Дэнчику{}: {}", name(player), direct ? " (голосом)" : "", text);
         // Простые команды понимаются без нейросети.
         if (addressed && has(lower, "иди сюда", "ко мне", "вернись", "подойди", "иди ко")) {
             recall(player);
@@ -1858,7 +1874,13 @@ public final class Companion {
             return;
         }
         Long last = lastChat.get(id);
-        if (chatBusy || last != null && ticks - last < config.cooldownSeconds * 20L) return;
+        if (chatBusy) {
+            // Голос не теряется: фраза ждёт, пока нейросеть закончит предыдущий ответ.
+            if (direct || addressed) pendingChat = new PendingChat(id, text, direct);
+            return;
+        }
+        if (!direct && last != null && ticks - last < config.cooldownSeconds * 20L) return;
+        final boolean notify = direct || addressed;
         chatBusy = true;
         lastChat.put(id, ticks);
         String said = name(player) + ": " + (text.length() > 300 ? text.substring(0, 300) : text);
@@ -1870,12 +1892,32 @@ public final class Companion {
         messages.add(new LlmClient.Message("user", said));
         LlmClient.chat(config, messages).whenComplete((reply, error) -> server.execute(() -> {
             chatBusy = false;
+            PendingChat next = pendingChat;
+            pendingChat = null;
+            ServerPlayer asker = server.getPlayerList().getPlayer(id);
             if (error != null) {
                 aiFailed(id, error);
-                return;
+            } else {
+                Persona.Reply parsed = Persona.parseReply(reply);
+                if (parsed == null) {
+                    if (notify && asker != null) {
+                        asker.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                                "Дэнчик не нашёл, что ответить. Попробуйте сказать иначе."));
+                    }
+                } else {
+                    finishChat(id, said, parsed);
+                }
             }
-            Persona.Reply parsed = Persona.parseReply(reply);
-            if (parsed == null) return;
+            if (next != null) {
+                ServerPlayer again = server.getPlayerList().getPlayer(next.player());
+                if (again != null) onChat(again, next.text(), next.direct());
+            }
+        }));
+    }
+
+    /** Применяет разобранный ответ нейросети: действие, реплика, история разговора. */
+    private void finishChat(UUID id, String said, Persona.Reply parsed) {
+        {
             ServerPlayer listener = server.getPlayerList().getPlayer(id);
             if (listener == null) return;
             boolean wants = !parsed.action().equals("none");
@@ -1894,7 +1936,67 @@ public final class Companion {
             while (history.size() > 12) history.poll();
             lastReply.put(id, ticks);
             deliver(answer, listener);
-        }));
+        }
+    }
+
+    /** Приводит название ресурса от нейросети (oak_log, logs, дерево…) к ключу из меню; null, если такого нет. */
+    private static String normalizeResource(String raw) {
+        if (raw == null) return null;
+        String word = raw.trim().toLowerCase().replace(' ', '_');
+        if (word.isEmpty()) return null;
+        if (MiningJob.LABELS.containsKey(word)) return word;
+        String single = word.endsWith("s") ? word.substring(0, word.length() - 1) : word;
+        if (MiningJob.LABELS.containsKey(single)) return single;
+        for (Map.Entry<String, String> entry : MiningJob.LABELS.entrySet()) {
+            String label = entry.getValue().toLowerCase();
+            if (label.equals(word) || word.length() >= 4 && label.startsWith(word.substring(0, word.length() - 1))) {
+                return entry.getKey();
+            }
+        }
+        for (Map.Entry<String, java.util.Set<String>> entry : MiningJob.RESOURCES.entrySet()) {
+            if (!MiningJob.LABELS.containsKey(entry.getKey())) continue;
+            if (entry.getValue().contains(word) || entry.getValue().contains(single)) return entry.getKey();
+        }
+        return switch (word) {
+            case "log", "logs", "tree", "trees", "timber", "planks", "wood_log" -> "wood";
+            case "cobblestone", "cobble", "rock", "stones" -> "stone";
+            case "diamonds" -> "diamond";
+            case "emeralds" -> "emerald";
+            case "sand_block" -> "sand";
+            default -> null;
+        };
+    }
+
+    /** Выбрасывает или отдаёт предмет из рюкзака. what: id предмета или часть названия; amount 0: всё такое. */
+    private boolean handOver(ServerPlayer player, String what, int amount, boolean toPlayer) {
+        if (what == null || what.isBlank()) return false;
+        String key = what.trim().toLowerCase().replace(' ', '_');
+        if (toPlayer && body.distanceTo(player) > 8) return false;
+        ServerLevel level = (ServerLevel) body.level();
+        boolean exact = false;
+        for (ItemStack stack : backpack) exact |= path(stack).equals(key);
+        int left = amount <= 0 ? Integer.MAX_VALUE : amount;
+        boolean moved = false;
+        for (ItemStack stack : new ArrayList<>(backpack)) {
+            if (left <= 0) break;
+            String id = path(stack);
+            if (exact ? !id.equals(key) : !id.contains(key)) continue;
+            ItemStack part = stack.split(Math.min(left, stack.getCount()));
+            left -= part.getCount();
+            if (stack.isEmpty()) backpack.removeIf(kept -> kept == stack);
+            loot.removeIf(kept -> kept == stack);
+            if (toPlayer) {
+                give(level, player, part);
+            } else {
+                perception.ignore(body.spawnAtLocation(level, part));
+            }
+            moved = true;
+        }
+        if (!moved) return false;
+        body.swingForAttack(InteractionHand.MAIN_HAND);
+        if (toPlayer) movement.look(player, 30);
+        equipWeapon();
+        return true;
     }
 
     private static String resourceList() {
@@ -1926,8 +2028,8 @@ public final class Companion {
                 return brain.setMode(Mode.FREE, player.getUUID(), name(player));
             }
             case "mine" -> {
-                String resource = reply.resource();
-                if (!MiningJob.LABELS.containsKey(resource)) return false;
+                String resource = normalizeResource(reply.resource());
+                if (resource == null) return false;
                 int amount = 64;
                 for (int option : MiningJob.AMOUNTS) {
                     if (option >= reply.amount()) {
@@ -1936,6 +2038,35 @@ public final class Companion {
                     }
                 }
                 return onJobRequest(player, resource, amount);
+            }
+            case "drop", "give" -> {
+                return handOver(player, reply.resource(), reply.amount(), reply.action().equals("give"));
+            }
+            case "eat" -> {
+                int food = foodIndex();
+                if (food < 0) return false;
+                body.swingForAttack(InteractionHand.MAIN_HAND);
+                backpack.get(food).shrink(1);
+                if (backpack.get(food).isEmpty()) backpack.remove(food);
+                body.heal(6);
+                brain.onEvent(Event.world(Event.Type.ATE, ""));
+                return true;
+            }
+            case "equip" -> {
+                boolean hadArmor = false;
+                for (ItemStack kept : backpack) hadArmor |= armorSlot(kept) != null;
+                boolean hadWeapon = weaponIndex() >= 0;
+                if (!hadArmor && !hadWeapon) return false;
+                equipArmor();
+                equipWeapon();
+                body.play(Gesture.NOD);
+                return true;
+            }
+            case "torch" -> {
+                ServerLevel level = (ServerLevel) body.level();
+                if (torchIndex() < 0 || !canPlaceTorch(level, body.blockPosition())) return false;
+                placeTorch(level, player);
+                return true;
             }
             case "build" -> {
                 return onJobRequest(player, "place", Math.max(1, Math.min(16, reply.amount())));
@@ -2116,7 +2247,7 @@ public final class Companion {
             b.append("- В рюкзаке: ");
             int shown = 0;
             for (Map.Entry<String, Integer> item : items.entrySet()) {
-                if (shown++ >= 6) break;
+                if (shown++ >= 14) break;
                 b.append(item.getKey()).append(" x").append(item.getValue()).append("; ");
             }
             b.append("\n");

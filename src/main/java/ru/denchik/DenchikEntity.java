@@ -10,7 +10,9 @@ import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.OpenDoorGoal;
+import net.minecraft.world.entity.ai.control.MoveControl;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 /** Тело Дэнчика. Всё поведение задаёт Companion по решениям мозга. */
 public class DenchikEntity extends PathfinderMob {
@@ -31,8 +33,33 @@ public class DenchikEntity extends PathfinderMob {
     public float airBlend;
     public float sitBlend;
 
+    /** Куда на самом деле держит путь (срезает углы, как игрок), и с какой скоростью; null: идёт как задумал навигатор. */
+    public Vec3 steer;
+    public double steerSpeed = 1.0;
+
     public DenchikEntity(EntityType<? extends DenchikEntity> type, Level level) {
         super(type, level);
+        this.moveControl = new SteerControl(this);
+    }
+
+    /**
+     * Навигатор мобов ведёт строго от узла к узлу, из-за чего ходьба выглядит «моб-ской». Этот контроль
+     * подменяет цель на точку дальше по пути, чтобы он шёл по прямой, как игрок с зажатой W.
+     */
+    private static final class SteerControl extends MoveControl {
+        private final DenchikEntity own;
+
+        SteerControl(DenchikEntity own) {
+            super(own);
+            this.own = own;
+        }
+
+        @Override
+        public void tick() {
+            Vec3 point = own.steer;
+            if (point != null) setWantedPosition(point.x, point.y, point.z, own.steerSpeed);
+            super.tick();
+        }
     }
 
     @Override

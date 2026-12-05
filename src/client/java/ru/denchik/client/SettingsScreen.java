@@ -40,6 +40,7 @@ final class SettingsScreen {
         values.setProperty("sttLanguage", now.sttLanguage);
         values.setProperty("voiceAlways", String.valueOf(now.voiceAlways));
         values.setProperty("micLevel", String.valueOf(now.micLevel));
+        values.setProperty("micDevice", now.micDevice);
         values.setProperty("pranks", String.valueOf(now.pranks));
         values.setProperty("scriptedLines", String.valueOf(now.scriptedLines));
         values.setProperty("sleepNeedsDenchik", String.valueOf(now.sleepNeedsDenchik));

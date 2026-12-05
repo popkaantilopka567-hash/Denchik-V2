@@ -7,6 +7,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.util.LandRandomPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 
@@ -36,6 +37,9 @@ final class Movement {
     private Vec3 checkpoint;
     private int stuck;
     private long detourUntil;
+    /** Плавный разгон: игрок не стартует сразу на полной скорости. */
+    private double ease = 1.0;
+    private long lastGo = -100;
 
     Movement(DenchikEntity body) {
         this.body = body;
@@ -49,19 +53,26 @@ final class Movement {
         if (target == null) return;
         boolean sprint = gait == Gait.SPRINT && !body.isInWater();
         body.setSprinting(sprint);
+        if (ticks - lastGo > 3) ease = 0.45;
+        lastGo = ticks;
+        ease = Math.min(1.0, ease + 0.06);
+        double speed = gait.speed * ease;
+        body.steerSpeed = speed;
         if (ticks < detourUntil) return; // сейчас обходит препятствие
         boolean moved = destination == null || destination.distanceToSqr(target) > 2.0;
         if ((moved && ticks - lastPath >= 5) || (body.getNavigation().isDone() && ticks - lastPath >= 10)) {
             destination = target;
             lastPath = ticks;
-            body.getNavigation().moveTo(target.x, target.y, target.z, gait.speed);
+            body.getNavigation().moveTo(target.x, target.y, target.z, speed);
         }
-        body.getNavigation().setSpeedModifier(gait.speed);
+        body.getNavigation().setSpeedModifier(speed);
     }
 
     void stop() {
         body.getNavigation().stop();
         body.setSprinting(false);
+        body.steer = null;
+        ease = 0.45;
         destination = null;
         detourUntil = 0;
         checkpoint = null;
@@ -119,10 +130,82 @@ final class Movement {
         }
         if (body.getNavigation().isDone()) {
             checkpoint = null;
+            body.steer = null;
             return;
         }
+        steerAlongPath(level);
         sprintJump(level);
         if (ticks % 20 == 0) checkStuck();
+    }
+
+    /**
+     * Срезает углы: если по прямой до одного из следующих узлов пути ровно и безопасно, идёт сразу туда,
+     * а не от центра блока к центру блока. Подъёмы, спуски и опасные места остаются на навигаторе.
+     */
+    private void steerAlongPath(ServerLevel level) {
+        Path path = body.getNavigation().getPath();
+        if (path == null || path.isDone() || ticks < detourUntil) {
+            body.steer = null;
+            return;
+        }
+        int count = path.getNodeCount();
+        int index = path.getNextNodeIndex();
+        int floor = body.blockPosition().getY();
+        // Пройденные «по касательной» узлы засчитываются, иначе навигатор будет ждать их вечно.
+        while (index < count - 1) {
+            Node node = path.getNode(index);
+            double dx = node.x + 0.5 - body.getX();
+            double dz = node.z + 0.5 - body.getZ();
+            if (dx * dx + dz * dz < 1.0 && Math.abs(node.y - body.getY()) < 1.2) {
+                path.advance();
+                index = path.getNextNodeIndex();
+            } else {
+                break;
+            }
+        }
+        if (ticks % 2 != 0 && body.steer != null) return;
+        Vec3 best = null;
+        int last = Math.min(count, index + 8);
+        for (int i = index; i < last; i++) {
+            Node node = path.getNode(i);
+            if (node.y != floor) break;
+            Vec3 point = new Vec3(node.x + 0.5, node.y, node.z + 0.5);
+            if (i > index && !corridor(level, point)) break;
+            best = i > index ? point : null;
+        }
+        body.steer = best;
+    }
+
+    /** Можно ли дойти от Дэнчика до точки по прямой: на каждом шаге есть пол, нет стен и жидкости. */
+    private boolean corridor(ServerLevel level, Vec3 to) {
+        Vec3 from = body.position();
+        double dx = to.x - from.x;
+        double dz = to.z - from.z;
+        double length = Math.sqrt(dx * dx + dz * dz);
+        if (length < 0.8) return true;
+        double sideX = -dz / length * 0.32;
+        double sideZ = dx / length * 0.32;
+        int steps = (int) Math.ceil(length / 0.5);
+        for (int step = 1; step <= steps; step++) {
+            double t = step / (double) steps;
+            double x = from.x + dx * t;
+            double z = from.z + dz * t;
+            if (!walkable(level, x, z) || !walkable(level, x + sideX, z + sideZ)
+                    || !walkable(level, x - sideX, z - sideZ)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean walkable(ServerLevel level, double x, double z) {
+        BlockPos feet = BlockPos.containing(x, body.getY() + 0.1, z);
+        BlockState ground = level.getBlockState(feet.below());
+        return level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
+                && level.getBlockState(feet.above()).getCollisionShape(level, feet.above()).isEmpty()
+                && !ground.getCollisionShape(level, feet.below()).isEmpty()
+                && ground.getFluidState().isEmpty()
+                && level.getBlockState(feet).getFluidState().isEmpty();
     }
 
     /** Прыжки на бегу, как у игрока, но только по ровной и безопасной дороге. */

@@ -33,6 +33,7 @@ public final class AiConfig {
     public final String sttLanguage;
     public final boolean voiceAlways;
     public final int micLevel;
+    public final String micDevice;
     public final boolean pranks;
     public final boolean scriptedLines;
     public final boolean sleepNeedsDenchik;
@@ -61,6 +62,7 @@ public final class AiConfig {
         sttLanguage = p.getProperty("sttLanguage", "ru").trim().toLowerCase();
         voiceAlways = "true".equalsIgnoreCase(p.getProperty("voiceAlways", "false").trim());
         micLevel = (int) number(p, "micLevel", 700, 100, 8000);
+        micDevice = p.getProperty("micDevice", "").trim();
         scriptedLines = !"false".equalsIgnoreCase(p.getProperty("scriptedLines", "true").trim());
         pranks = !"false".equalsIgnoreCase(p.getProperty("pranks", "true").trim());
         sleepNeedsDenchik = !"false".equalsIgnoreCase(p.getProperty("sleepNeedsDenchik", "true").trim());
@@ -187,6 +189,8 @@ public final class AiConfig {
                 + "voiceAlways=" + value(p, "voiceAlways", "false") + "\n"
                 + "# Порог громкости, с которого начинается запись (100-8000). Меньше: чувствительнее\n"
                 + "micLevel=" + value(p, "micLevel", "700") + "\n"
+                + "# Микрофон: часть названия устройства, пусто = по умолчанию. Выбирается в меню заданий -> Настроить микрофон\n"
+                + "micDevice=" + value(p, "micDevice", "") + "\n"
                 + "\n# Поведение\n"
                 + "# false: готовые реплики не произносятся сами, он говорит только словами нейросети (без неё молчит). "
                 + "Готовая реплика тогда служит лишь подсказкой, о чём сказать.\n"
@@ -195,6 +199,23 @@ public final class AiConfig {
                 + "pranks=" + value(p, "pranks", "true") + "\n"
                 + "# Без Дэнчика и второй кровати для него поспать нельзя. true или false\n"
                 + "sleepNeedsDenchik=" + value(p, "sleepNeedsDenchik", "true") + "\n";
+    }
+
+    /** Меняет одно значение в файле настроек, остальные остаются как были. */
+    public static synchronized void update(String key, String value) {
+        Path file = file();
+        Properties properties = new Properties();
+        try {
+            if (Files.exists(file)) {
+                try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                    properties.load(reader);
+                }
+            }
+        } catch (IOException e) {
+            DenchikMod.LOG.error("Не удалось прочитать {}", file, e);
+        }
+        properties.setProperty(key, value);
+        save(properties);
     }
 
     /** Сохраняет настройки из экрана настроек; новые значения подхватываются сразу. */

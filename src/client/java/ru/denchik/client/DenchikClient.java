@@ -40,5 +40,7 @@ public class DenchikClient implements ClientModInitializer {
         });
         HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, DenchikMod.id("subtitles"),
                 Subtitles::extract);
+        HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, DenchikMod.id("mic_icon"),
+                MicIcon::extract);
     }
 }

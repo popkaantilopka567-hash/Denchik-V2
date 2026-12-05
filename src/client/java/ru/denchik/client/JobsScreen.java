@@ -64,6 +64,9 @@ final class JobsScreen extends Screen {
             onClose();
             Mic.listenOnce();
         }).bounds(left, y + 72, columns * cellWidth + (columns - 1) * gap, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Настроить микрофон"),
+                button -> minecraft.gui.setScreen(new MicScreen(this)))
+                .bounds(left, y + 96, columns * cellWidth + (columns - 1) * gap, 20).build());
     }
 
     private static Component amountText() {
