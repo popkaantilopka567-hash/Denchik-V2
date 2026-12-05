@@ -1,0 +1,123 @@
+package ru.denchik.client;
+
+import java.util.Properties;
+import me.shedaniel.clothconfig2.api.ConfigBuilder;
+import me.shedaniel.clothconfig2.api.ConfigCategory;
+import me.shedaniel.clothconfig2.api.ConfigEntryBuilder;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+import ru.denchik.ai.AiConfig;
+
+/** Экран настроек Дэнчика на Cloth Config. Всё сохраняется в config/denchik/ai.properties. */
+final class SettingsScreen {
+    private SettingsScreen() {
+    }
+
+    private static Component text(String value) {
+        return Component.literal(value);
+    }
+
+    static Screen create(Screen parent) {
+        AiConfig now = AiConfig.get();
+        // Сначала все текущие значения, потом поверх них то, что изменил игрок.
+        Properties values = new Properties();
+        values.setProperty("provider", now.provider);
+        values.setProperty("apiKey", now.apiKey);
+        values.setProperty("model", now.model);
+        values.setProperty("baseUrl", now.baseUrl);
+        values.setProperty("temperature", String.valueOf(now.temperature));
+        values.setProperty("maxTokens", String.valueOf(now.maxTokens));
+        values.setProperty("cooldown", String.valueOf(now.cooldownSeconds));
+        values.setProperty("ambient", String.valueOf(now.ambient));
+        values.setProperty("fishKey", now.fishKey);
+        values.setProperty("fishVoice", now.fishVoice);
+        values.setProperty("fishModel", now.fishModel);
+        values.setProperty("fishSpeed", String.valueOf(now.fishSpeed));
+        values.setProperty("voiceVolume", String.valueOf(now.voiceVolume));
+        values.setProperty("pranks", String.valueOf(now.pranks));
+        values.setProperty("sleepNeedsDenchik", String.valueOf(now.sleepNeedsDenchik));
+
+        ConfigBuilder builder = ConfigBuilder.create()
+                .setParentScreen(parent)
+                .setTitle(text("Дэнчик: настройки"))
+                .setSavingRunnable(() -> AiConfig.save(values));
+        ConfigEntryBuilder entries = builder.entryBuilder();
+
+        ConfigCategory chat = builder.getOrCreateCategory(text("Нейросеть"));
+        chat.addEntry(entries.startSelector(text("Сервис"), new String[] {"openrouter", "openai"}, now.provider)
+                .setDefaultValue("openrouter")
+                .setSaveConsumer(value -> values.setProperty("provider", value))
+                .build());
+        chat.addEntry(entries.startStrField(text("Ключ API"), now.apiKey)
+                .setDefaultValue("")
+                .setTooltip(text("Ключ OpenRouter или OpenAI. Без ключа Дэнчик говорит только готовыми репликами."))
+                .setSaveConsumer(value -> values.setProperty("apiKey", value.trim()))
+                .build());
+        chat.addEntry(entries.startStrField(text("Модель"), now.model)
+                .setDefaultValue("openai/gpt-4o-mini")
+                .setTooltip(text("OpenRouter: openai/gpt-4o-mini. OpenAI: gpt-4o-mini."))
+                .setSaveConsumer(value -> values.setProperty("model", value.trim()))
+                .build());
+        chat.addEntry(entries.startStrField(text("Свой адрес API"), now.baseUrl)
+                .setDefaultValue("")
+                .setTooltip(text("Нужен только для своего сервера. Обычно пусто."))
+                .setSaveConsumer(value -> values.setProperty("baseUrl", value.trim()))
+                .build());
+        chat.addEntry(entries.startDoubleField(text("Температура"), now.temperature)
+                .setDefaultValue(0.8).setMin(0).setMax(2)
+                .setTooltip(text("Чем выше, тем неожиданнее ответы."))
+                .setSaveConsumer(value -> values.setProperty("temperature", String.valueOf(value)))
+                .build());
+        chat.addEntry(entries.startIntSlider(text("Длина ответа (токены)"), now.maxTokens, 20, 400)
+                .setDefaultValue(120)
+                .setSaveConsumer(value -> values.setProperty("maxTokens", String.valueOf(value)))
+                .build());
+        chat.addEntry(entries.startIntSlider(text("Пауза между ответами (сек)"), now.cooldownSeconds, 0, 60)
+                .setDefaultValue(4)
+                .setSaveConsumer(value -> values.setProperty("cooldown", String.valueOf(value)))
+                .build());
+        chat.addEntry(entries.startBooleanToggle(text("Оживлять готовые реплики"), now.ambient)
+                .setDefaultValue(true)
+                .setTooltip(text("Нейросеть пересказывает и обычные реплики, не чаще раза в 30 секунд."))
+                .setSaveConsumer(value -> values.setProperty("ambient", String.valueOf(value)))
+                .build());
+
+        ConfigCategory voice = builder.getOrCreateCategory(text("Голос (Fish Audio)"));
+        voice.addEntry(entries.startStrField(text("Ключ Fish Audio"), now.fishKey)
+                .setDefaultValue("")
+                .setTooltip(text("Ключ API с fish.audio. Без него голос не используется."))
+                .setSaveConsumer(value -> values.setProperty("fishKey", value.trim()))
+                .build());
+        voice.addEntry(entries.startStrField(text("ID голоса"), now.fishVoice)
+                .setDefaultValue("")
+                .setTooltip(text("reference_id голоса из библиотеки Fish Audio."))
+                .setSaveConsumer(value -> values.setProperty("fishVoice", value.trim()))
+                .build());
+        voice.addEntry(entries.startStrField(text("Модель Fish Audio"), now.fishModel)
+                .setDefaultValue("")
+                .setTooltip(text("Пусто = по умолчанию. Для бесплатного тарифа: s3-pro-free."))
+                .setSaveConsumer(value -> values.setProperty("fishModel", value.trim()))
+                .build());
+        voice.addEntry(entries.startDoubleField(text("Скорость речи"), now.fishSpeed)
+                .setDefaultValue(1.0).setMin(0.5).setMax(2.0)
+                .setSaveConsumer(value -> values.setProperty("fishSpeed", String.valueOf(value)))
+                .build());
+        voice.addEntry(entries.startDoubleField(text("Громкость голоса"), now.voiceVolume)
+                .setDefaultValue(1.0).setMin(0).setMax(2.0)
+                .setSaveConsumer(value -> values.setProperty("voiceVolume", String.valueOf(value)))
+                .build());
+
+        ConfigCategory behavior = builder.getOrCreateCategory(text("Поведение"));
+        behavior.addEntry(entries.startBooleanToggle(text("Шутки над пропастью"), now.pranks)
+                .setDefaultValue(true)
+                .setTooltip(text("Дэнчик иногда подталкивает игрока на краю обрыва."))
+                .setSaveConsumer(value -> values.setProperty("pranks", String.valueOf(value)))
+                .build());
+        behavior.addEntry(entries.startBooleanToggle(text("Сон только с Дэнчиком"), now.sleepNeedsDenchik)
+                .setDefaultValue(true)
+                .setTooltip(text("Спать можно, только если Дэнчик рядом и есть вторая кровать для него."))
+                .setSaveConsumer(value -> values.setProperty("sleepNeedsDenchik", String.valueOf(value)))
+                .build());
+        return builder.build();
+    }
+}

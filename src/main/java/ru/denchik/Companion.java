@@ -154,38 +154,13 @@ public final class Companion {
         }
     }
 
-    /** config/denchik/settings.properties: pranks=false выключает шутки. Файл создаётся при первом запуске. */
+    /** Настройки поведения лежат в config/denchik/ai.properties и меняются в игре через Mod Menu. */
     private static boolean sleepRule() {
-        Path file = FabricLoader.getInstance().getConfigDir().resolve("denchik").resolve("settings.properties");
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            java.util.Properties settings = new java.util.Properties();
-            settings.load(reader);
-            return !"false".equalsIgnoreCase(settings.getProperty("sleepNeedsDenchik", "true").trim());
-        } catch (IOException e) {
-            return true;
-        }
+        return AiConfig.get().sleepNeedsDenchik;
     }
 
     private static boolean pranksAllowed() {
-        Path file = FabricLoader.getInstance().getConfigDir().resolve("denchik").resolve("settings.properties");
-        try {
-            if (!Files.exists(file)) {
-                Files.createDirectories(file.getParent());
-                Files.writeString(file, "# Дэнчик иногда подшучивает: подталкивает игрока на краю обрыва. true или false\n"
-                        + "pranks=true\n"
-                        + "# Без Дэнчика и второй кровати для него поспать нельзя. true или false\n"
-                        + "sleepNeedsDenchik=true\n", StandardCharsets.UTF_8);
-                return true;
-            }
-            java.util.Properties settings = new java.util.Properties();
-            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                settings.load(reader);
-            }
-            return !"false".equalsIgnoreCase(settings.getProperty("pranks", "true").trim());
-        } catch (IOException e) {
-            DenchikMod.LOG.error("Не удалось прочитать {}", file, e);
-            return true;
-        }
+        return AiConfig.get().pranks;
     }
 
     /** config/denchik/lines.txt заменяет встроенные реплики, если существует. */
@@ -340,6 +315,7 @@ public final class Companion {
 
         Snapshot s = new Snapshot();
         lastSnapshot = s;
+        if (ticks % 100 == 0) brain.setPranks(AiConfig.get().pranks);
         brain.setToolTier(toolTier());
         if (brain.takeCraft()) craftTools();
         perception.look(level, body, s, backpack.size() < BACKPACK_SIZE, ticks, brain.prankWanted(),

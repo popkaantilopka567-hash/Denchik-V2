@@ -8,12 +8,17 @@
   "environment": "*",
   "entrypoints": {
     "main": ["ru.denchik.DenchikMod"],
-    "client": ["ru.denchik.client.DenchikClient"]
+    "client": ["ru.denchik.client.DenchikClient"],
+    "modmenu": ["ru.denchik.client.DenchikModMenu"]
   },
   "depends": {
     "fabricloader": ">=0.19.5",
     "minecraft": "~26.3",
     "java": ">=25",
-    "fabric-api": "*"
+    "fabric-api": "*",
+    "cloth-config": "*"
+  },
+  "recommends": {
+    "modmenu": "*"
   }
 }

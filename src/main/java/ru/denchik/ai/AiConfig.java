@@ -14,35 +14,6 @@ import ru.denchik.DenchikMod;
  * и перечитывается сам, если его изменили (перезапуск игры не нужен).
  */
 public final class AiConfig {
-    private static final String TEMPLATE = """
-            # Нейросеть для Дэнчика. Без ключа он говорит только готовыми репликами.
-            # provider: openrouter или openai
-            provider=openrouter
-            # Ваш ключ (OpenRouter: sk-or-..., OpenAI: sk-...). Никому не показывайте этот файл.
-            apiKey=
-            # openrouter: например openai/gpt-4o-mini, openai: например gpt-4o-mini
-            model=openai/gpt-4o-mini
-            # Адрес API, если нужен свой сервер. Обычно пусто.
-            baseUrl=
-            temperature=0.8
-            # Максимальная длина ответа в токенах
-            maxTokens=120
-            # Пауза между ответами одному игроку, секунд
-            cooldown=4
-            # true: нейросеть пересказывает и некоторые обычные реплики Дэнчика, не чаще раза в 30 секунд
-            ambient=true
-
-            # Озвучка Fish Audio (настраивается на компьютере игрока)
-            # fishKey: ключ API из fish.audio, fishVoice: ID голоса (reference_id) из библиотеки голосов
-            fishKey=
-            fishVoice=
-            # Модель Fish Audio, пусто = по умолчанию. Для бесплатного тарифа: s3-pro-free
-            fishModel=
-            # Скорость речи 0.5-2.0 и громкость 0.0-2.0
-            fishSpeed=1.0
-            voiceVolume=1.0
-            """;
-
     public final String provider;
     public final String apiKey;
     public final String model;
@@ -56,6 +27,8 @@ public final class AiConfig {
     public final String fishModel;
     public final double fishSpeed;
     public final double voiceVolume;
+    public final boolean pranks;
+    public final boolean sleepNeedsDenchik;
 
     private static volatile AiConfig current;
     private static volatile long checkedAt;
@@ -75,6 +48,8 @@ public final class AiConfig {
         fishModel = p.getProperty("fishModel", "").trim();
         fishSpeed = number(p, "fishSpeed", 1.0, 0.5, 2.0);
         voiceVolume = number(p, "voiceVolume", 1.0, 0, 2);
+        pranks = !"false".equalsIgnoreCase(p.getProperty("pranks", "true").trim());
+        sleepNeedsDenchik = !"false".equalsIgnoreCase(p.getProperty("sleepNeedsDenchik", "true").trim());
     }
 
     private static double number(Properties p, String key, double fallback, double min, double max) {
@@ -117,7 +92,7 @@ public final class AiConfig {
             try {
                 if (!Files.exists(file)) {
                     Files.createDirectories(file.getParent());
-                    Files.writeString(file, TEMPLATE, StandardCharsets.UTF_8);
+                    Files.writeString(file, render(new Properties()), StandardCharsets.UTF_8);
                 }
                 long stamp = Files.getLastModifiedTime(file).toMillis();
                 if (current == null || stamp != modified) {
@@ -133,6 +108,60 @@ public final class AiConfig {
                 if (current == null) current = new AiConfig(new Properties());
             }
             return current;
+        }
+    }
+
+    private static String value(Properties p, String key, String fallback) {
+        String text = p.getProperty(key, fallback);
+        // В файле значение занимает одну строку, обратная косая черта удваивается.
+        return text.replace("\\", "\\\\").replace("\r", "").replace("\n", " ");
+    }
+
+    /** Текст файла настроек с пояснениями; значения берутся из p, чего нет — по умолчанию. */
+    static String render(Properties p) {
+        return "# Настройки Дэнчика. Их можно менять в игре: Mod Menu -> Дэнчик -> настройки.\n"
+                + "# Нейросеть: без ключа Дэнчик говорит только готовыми репликами.\n"
+                + "# provider: openrouter или openai\n"
+                + "provider=" + value(p, "provider", "openrouter") + "\n"
+                + "# Ваш ключ (OpenRouter: sk-or-..., OpenAI: sk-...). Никому не показывайте этот файл.\n"
+                + "apiKey=" + value(p, "apiKey", "") + "\n"
+                + "# openrouter: например openai/gpt-4o-mini, openai: например gpt-4o-mini\n"
+                + "model=" + value(p, "model", "openai/gpt-4o-mini") + "\n"
+                + "# Адрес API, если нужен свой сервер. Обычно пусто.\n"
+                + "baseUrl=" + value(p, "baseUrl", "") + "\n"
+                + "temperature=" + value(p, "temperature", "0.8") + "\n"
+                + "# Максимальная длина ответа в токенах\n"
+                + "maxTokens=" + value(p, "maxTokens", "120") + "\n"
+                + "# Пауза между ответами одному игроку, секунд\n"
+                + "cooldown=" + value(p, "cooldown", "4") + "\n"
+                + "# true: нейросеть пересказывает и некоторые обычные реплики Дэнчика, не чаще раза в 30 секунд\n"
+                + "ambient=" + value(p, "ambient", "true") + "\n"
+                + "\n# Озвучка Fish Audio (настраивается на компьютере игрока)\n"
+                + "# fishKey: ключ API из fish.audio, fishVoice: ID голоса (reference_id) из библиотеки голосов\n"
+                + "fishKey=" + value(p, "fishKey", "") + "\n"
+                + "fishVoice=" + value(p, "fishVoice", "") + "\n"
+                + "# Модель Fish Audio, пусто = по умолчанию. Для бесплатного тарифа: s3-pro-free\n"
+                + "fishModel=" + value(p, "fishModel", "") + "\n"
+                + "# Скорость речи 0.5-2.0 и громкость 0.0-2.0\n"
+                + "fishSpeed=" + value(p, "fishSpeed", "1.0") + "\n"
+                + "voiceVolume=" + value(p, "voiceVolume", "1.0") + "\n"
+                + "\n# Поведение\n"
+                + "# Дэнчик иногда подшучивает: подталкивает игрока на краю обрыва. true или false\n"
+                + "pranks=" + value(p, "pranks", "true") + "\n"
+                + "# Без Дэнчика и второй кровати для него поспать нельзя. true или false\n"
+                + "sleepNeedsDenchik=" + value(p, "sleepNeedsDenchik", "true") + "\n";
+    }
+
+    /** Сохраняет настройки из экрана настроек; новые значения подхватываются сразу. */
+    public static synchronized void save(Properties values) {
+        Path file = file();
+        try {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, render(values), StandardCharsets.UTF_8);
+            current = null;
+            checkedAt = 0;
+        } catch (IOException e) {
+            DenchikMod.LOG.error("Не удалось сохранить {}", file, e);
         }
     }
 }
