@@ -36,6 +36,7 @@ public final class AiConfig {
     public final String micDevice;
     public final boolean pushToTalk;
     public final String pttKey;
+    public final String menuKey;
     public final boolean pranks;
     public final boolean scriptedLines;
     public final boolean sleepNeedsDenchik;
@@ -67,6 +68,7 @@ public final class AiConfig {
         micDevice = p.getProperty("micDevice", "").trim();
         pushToTalk = "true".equalsIgnoreCase(p.getProperty("pushToTalk", "false").trim());
         pttKey = p.getProperty("pttKey", "V").trim().toUpperCase();
+        menuKey = p.getProperty("menuKey", "G").trim().toUpperCase();
         scriptedLines = !"false".equalsIgnoreCase(p.getProperty("scriptedLines", "true").trim());
         pranks = !"false".equalsIgnoreCase(p.getProperty("pranks", "true").trim());
         sleepNeedsDenchik = !"false".equalsIgnoreCase(p.getProperty("sleepNeedsDenchik", "true").trim());
@@ -199,6 +201,8 @@ public final class AiConfig {
                 + "pushToTalk=" + value(p, "pushToTalk", "false") + "\n"
                 + "# Клавиша: буква или цифра (V), F1-F12, LEFT_ALT, RIGHT_ALT, LEFT_CONTROL, CAPS_LOCK, GRAVE_ACCENT (ё), MOUSE4, MOUSE5, MIDDLE\n"
                 + "pttKey=" + value(p, "pttKey", "V") + "\n"
+                + "# Клавиша меню просьб Дэнчику (те же названия, что у pttKey). Пусто: меню только через Shift + ПКМ киркой\n"
+                + "menuKey=" + value(p, "menuKey", "G") + "\n"
                 + "\n# Поведение\n"
                 + "# false: готовые реплики не произносятся сами, он говорит только словами нейросети (без неё молчит). "
                 + "Готовая реплика тогда служит лишь подсказкой, о чём сказать.\n"

@@ -57,6 +57,9 @@ final class Movement {
         lastGo = ticks;
         ease = Math.min(1.0, ease + 0.06);
         double speed = gait.speed * ease;
+        // Перед целью отпускает «W» заранее и подходит накатом, как игрок, а не мобом, который тормозит в упор.
+        double remaining = Math.sqrt(body.distanceToSqr(target.x, body.getY(), target.z));
+        if (remaining < 1.8) speed *= Math.max(0.5, remaining / 1.8);
         body.steerSpeed = speed;
         if (ticks < detourUntil) return; // сейчас обходит препятствие
         boolean moved = destination == null || destination.distanceToSqr(target) > 2.0;
@@ -178,6 +181,16 @@ final class Movement {
             Vec3 point = new Vec3(node.x + 0.5, node.y, node.z + 0.5);
             if (i > index && !corridor(level, point)) break;
             best = i > index ? point : null;
+        }
+        // Игрок не идёт по линейке: на длинной прямой чуть «гуляет» из стороны в сторону.
+        if (best != null) {
+            double dx = best.x - body.getX();
+            double dz = best.z - body.getZ();
+            double length = Math.sqrt(dx * dx + dz * dz);
+            if (length > 5) {
+                double wobble = Math.sin(ticks / 17.0 + body.getId()) * 0.28;
+                best = best.add(-dz / length * wobble, 0, dx / length * wobble);
+            }
         }
         body.steer = best;
     }

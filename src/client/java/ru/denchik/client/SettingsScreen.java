@@ -43,6 +43,7 @@ final class SettingsScreen {
         values.setProperty("micDevice", now.micDevice);
         values.setProperty("pushToTalk", String.valueOf(now.pushToTalk));
         values.setProperty("pttKey", now.pttKey);
+        values.setProperty("menuKey", now.menuKey);
         values.setProperty("pranks", String.valueOf(now.pranks));
         values.setProperty("scriptedLines", String.valueOf(now.scriptedLines));
         values.setProperty("sleepNeedsDenchik", String.valueOf(now.sleepNeedsDenchik));
@@ -144,11 +145,39 @@ final class SettingsScreen {
                         + "Всё, что вы говорите, отправляется на распознавание."))
                 .setSaveConsumer(value -> values.setProperty("voiceAlways", String.valueOf(value)))
                 .build());
+        java.util.List<String> found = Mic.devices();
+        String automatic = "По умолчанию (системный)";
+        java.util.List<String> choices = new java.util.ArrayList<>();
+        choices.add(automatic);
+        choices.addAll(found);
+        String current = automatic;
+        for (String device : found) {
+            if (!now.micDevice.isEmpty() && device.toLowerCase().contains(now.micDevice.toLowerCase())) {
+                current = device;
+                break;
+            }
+        }
+        if (!now.micDevice.isEmpty() && current.equals(automatic)) {
+            choices.add(now.micDevice); // сохранённого устройства сейчас нет в списке, оставляем как есть
+            current = now.micDevice;
+        }
+        mic.addEntry(entries.startSelector(text("Устройство микрофона"), choices.toArray(new String[0]), current)
+                .setDefaultValue(automatic)
+                .setTooltip(text("Какой микрофон слушает Дэнчик. Кликайте по значению, чтобы листать список. "
+                        + "Живую шкалу громкости смотрите в меню заданий -> «Настроить микрофон»."))
+                .setSaveConsumer(value -> values.setProperty("micDevice", value.equals(automatic) ? "" : value))
+                .build());
         mic.addEntry(entries.startBooleanToggle(text("Push-to-talk"), now.pushToTalk)
                 .setDefaultValue(false)
                 .setTooltip(text("Говорите, пока зажата клавиша; отпустили: фраза отправлена Дэнчику. "
                         + "Работает вместо «Слушать постоянно», когда нет открытых меню и чата."))
                 .setSaveConsumer(value -> values.setProperty("pushToTalk", String.valueOf(value)))
+                .build());
+        mic.addEntry(entries.startStrField(text("Клавиша меню просьб"), now.menuKey)
+                .setDefaultValue("G")
+                .setTooltip(text("Открывает меню просьб Дэнчику: иди сюда, защити, добудь… "
+                        + "Названия те же, что у клавиши push-to-talk."))
+                .setSaveConsumer(value -> values.setProperty("menuKey", value.trim()))
                 .build());
         mic.addEntry(entries.startStrField(text("Клавиша push-to-talk"), now.pttKey)
                 .setDefaultValue("V")

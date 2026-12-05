@@ -50,6 +50,7 @@ import ru.denchik.ai.AiConfig;
 import ru.denchik.ai.LlmClient;
 import ru.denchik.ai.Persona;
 import ru.denchik.brain.Action;
+import ru.denchik.brain.Requests;
 import ru.denchik.brain.Brain;
 import ru.denchik.brain.BrainStore;
 import ru.denchik.brain.Decision;
@@ -448,6 +449,12 @@ public final class Companion {
         boolean crouch = sneakAlong || wiggle || ticks < crouchUntil;
         body.setPose(crouch ? Pose.CROUCHING : Pose.STANDING);
         body.setSitting((action == Action.REST || ticks < sitUntil) && body.onGround() && !body.isInWater() && !crouch);
+        // Скучающий игрок иногда подпрыгивает на месте.
+        if (movement.arrived() && body.onGround() && !body.gesturing() && !body.sitting()
+                && (action == Action.IDLE || action == Action.WATCH || action == Action.STAY)
+                && body.getRandom().nextInt(600) == 0) {
+            body.getJumpControl().jump();
+        }
         // Стоя без дела, иногда чешет голову, потягивается или разглядывает руку.
         if ((action == Action.IDLE || action == Action.WATCH || action == Action.STAY || action == Action.WALK)
                 && movement.arrived() && !body.gesturing() && body.getRandom().nextInt(140) == 0) {
@@ -584,7 +591,23 @@ public final class Companion {
 
     /** Просьба из меню заданий. */
     public boolean onJobRequest(ServerPlayer player, String resource, int amount) {
-        if (body == null || brain.downed() || !near(player, 40)) return false;
+        if (body == null || brain.downed()) return false;
+        // Кнопки меню просьб: те же действия, что понимает нейросеть. «Иди сюда» работает и издалека.
+        if (REQUESTS.containsKey(resource)) {
+            if (!resource.equals("come") && !near(player, 40)) return false;
+            boolean done = execute(player, new Persona.Reply("", resource, "", amount, ""), true);
+            if (done) {
+                String hint = REQUESTS.get(resource);
+                if (!hint.isEmpty()) {
+                    brain.clearSpeech();
+                    deliver(hint, player);
+                }
+            } else if (!brain.hasSpeech()) {
+                brain.refuse(name(player));
+            }
+            return done;
+        }
+        if (!near(player, 40)) return false;
         if (resource.equals("cancel")) {
             endCommands();
             stopDigging();
@@ -1822,6 +1845,13 @@ public final class Companion {
     }
 
     private PendingChat pendingChat;
+    /** Просьбы из меню: ключ -> короткий ответ, когда получилось (пусто: без ответа). */
+    private static final Map<String, String> REQUESTS = Map.ofEntries(
+            Map.entry("come", ""), Map.entry("follow", ""), Map.entry("stay", ""), Map.entry("free", ""),
+            Map.entry("guard", "Понял, прикрою."), Map.entry("sweep", "Пойду соберу всё, что валяется."),
+            Map.entry("coop", "Давай копать вместе."), Map.entry("eat", ""), Map.entry("equip", ""),
+            Map.entry("torch", ""), Map.entry("sit", ""), Map.entry("stand", ""), Map.entry("put", "Сейчас уберу."));
+
     private long sitUntil;
     private long guardUntil;
     private UUID guardPlayer;
@@ -1935,6 +1965,15 @@ public final class Companion {
         {
             ServerPlayer listener = server.getPlayerList().getPlayer(id);
             if (listener == null) return;
+            // Нейросеть ответила словами, но не вернула действие: просьба понятна и по словам, выполняем её.
+            if (parsed.action().equals("none")) {
+                java.util.List<String> ids = new ArrayList<>();
+                for (ItemStack stack : backpack) ids.add(path(stack));
+                Requests.Request request = Requests.parse(said, ids);
+                if (request != null) {
+                    parsed = new Persona.Reply(parsed.say(), request.action(), request.item(), request.amount(), "");
+                }
+            }
             boolean wants = !parsed.action().equals("none");
             boolean done = wants && execute(listener, parsed);
             if (wants && !done) {
@@ -2178,7 +2217,7 @@ public final class Companion {
         if (put) {
             for (ItemStack stack : new ArrayList<>(backpack)) {
                 if (left <= 0) break;
-                if (!everything && !path(stack).contains(key)) continue;
+                if (!everything && !Requests.matches(what, path(stack))) continue;
                 // Оружие и еда нужны ему самому: «всё» их не трогает, а прямая просьба трогает.
                 if (everything && (isWeapon(stack) || isGoodFood(stack) || path(stack).equals("torch"))) continue;
                 ItemStack part = stack.split(Math.min(left, stack.getCount()));
@@ -2197,7 +2236,7 @@ public final class Companion {
             if (everything) return false; // забрать «всё» нельзя: рюкзак мал, пусть назовёт предмет
             for (int slot = 0; slot < chest.getContainerSize() && left > 0; slot++) {
                 ItemStack inside = chest.getItem(slot);
-                if (inside.isEmpty() || !path(inside).contains(key)) continue;
+                if (inside.isEmpty() || !Requests.matches(what, path(inside))) continue;
                 int count = Math.min(left, inside.getCount());
                 ItemStack part = inside.split(count);
                 left -= count;
@@ -2269,7 +2308,7 @@ public final class Companion {
         for (ItemStack stack : new ArrayList<>(backpack)) {
             if (left <= 0) break;
             String id = path(stack);
-            if (exact ? !id.equals(key) : !id.contains(key)) continue;
+            if (exact ? !id.equals(key) : !Requests.matches(what, id)) continue;
             ItemStack part = stack.split(Math.min(left, stack.getCount()));
             left -= part.getCount();
             if (stack.isEmpty()) backpack.removeIf(kept -> kept == stack);
@@ -2299,7 +2338,12 @@ public final class Companion {
 
     /** Выполняет действие, которое нейросеть выбрала по просьбе игрока. Все проверки как у обычных просьб. */
     private boolean execute(ServerPlayer player, Persona.Reply reply) {
-        if (body == null || !near(player, 40)) return false;
+        return execute(player, reply, false);
+    }
+
+    /** far: «иди сюда» можно сказать и с большого расстояния. */
+    private boolean execute(ServerPlayer player, Persona.Reply reply, boolean far) {
+        if (body == null || !far && !near(player, 40)) return false;
         if (!reply.action().equals("sit") && !reply.action().equals("none")) sitUntil = 0;
         switch (reply.action()) {
             case "come", "follow", "stay", "free", "mine", "build", "cancel", "sit" -> endCommands();

@@ -48,6 +48,7 @@ public final class ThreatDetector {
     private static final Set<String> RANGED = Set.of("skeleton", "stray", "bogged", "parched", "pillager",
             "blaze", "ghast", "witch", "breeze", "shulker", "guardian", "elder_guardian");
     static final long CALM_DOWN = 60;
+    static final long COMMIT = 80;
     static final long PAIN_MEMORY = 20 * 6;
 
     private final Map<Integer, Double> lastDistance = new HashMap<>();
@@ -56,6 +57,8 @@ public final class ThreatDetector {
     private long levelHeldAt;
     private long painUntil;
     private double pain;
+    private Advice held = Advice.NONE;
+    private long heldAt;
 
     /** Дэнчика ударил не игрок: некоторое время он настороже, даже если никого не видит. */
     void noteDamage(double severity, long now) {
@@ -131,7 +134,10 @@ public final class ThreatDetector {
             level = now;
             levelHeldAt = s.time;
         }
-        if (level == Level.CALM) return Report.CALM;
+        if (level == Level.CALM) {
+            held = Advice.NONE;
+            return Report.CALM;
+        }
 
         // Сила Дэнчика, с которой сравнивается опасность.
         double strength = s.health * (s.armed ? 1.3 : 0.3) * (0.7 + courage * 0.6);
@@ -148,6 +154,18 @@ public final class ThreatDetector {
                     && (primary.distance < 10 || primary.targetsMe)) {
                 advice = Advice.ENGAGE;
             }
+        }
+        // Принятое решение держится несколько секунд: когда мобов много, оценка прыгает туда-сюда, и без этого
+        // он одновременно бежит и бьётся. Переломить его может только паника (мало здоровья, крипер, нет оружия).
+        boolean committed = (held == Advice.RETREAT || held == Advice.ENGAGE || held == Advice.PROTECT)
+                && s.time - heldAt < COMMIT;
+        if (committed && advice != held) {
+            boolean panic = s.health <= 0.3 || creeperClose || !s.armed;
+            if (!(panic && advice == Advice.RETREAT)) advice = held;
+        }
+        if (advice != held) {
+            held = advice;
+            heldAt = s.time;
         }
         return new Report(level, advice, score, primary, protect, warn);
     }

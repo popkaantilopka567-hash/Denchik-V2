@@ -45,6 +45,16 @@ final class Mic {
     private Mic() {
     }
 
+    private static boolean warnedNotReady;
+
+    /** Голос включён, но ключа распознавания нет: говорит об этом один раз, а не молчит. */
+    static void warnIfNotReady(AiConfig config) {
+        if (warnedNotReady || config.listenReady()) return;
+        warnedNotReady = true;
+        tell("Голосовой ввод включён, но нет ключа распознавания речи. Впишите ключ Fish Audio или OpenAI: "
+                + "Mod Menu -> Дэнчик -> Голосовой ввод.");
+    }
+
     static boolean running() {
         return busy;
     }
@@ -89,6 +99,7 @@ final class Mic {
         }
         if (line == null) line = AudioSystem.getTargetDataLine(FORMAT);
         line.open(FORMAT, CHUNK * 8);
+        DenchikMod.LOG.info("Микрофон открыт: {}", config.micDevice.isEmpty() ? "по умолчанию" : config.micDevice);
         return line;
     }
 

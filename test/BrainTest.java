@@ -49,6 +49,27 @@ public class BrainTest {
         return b;
     }
 
+    static void requests() {
+        var bag = java.util.List.of("oak_log", "cobblestone", "bread", "iron_sword");
+        var r = Requests.parse("Дэнчик, выкинь дерево", bag);
+        check(r != null && r.action().equals("drop") && r.item().equals("oak_log"), "drop wood");
+        r = Requests.parse("брось 5 камней", bag);
+        check(r != null && r.action().equals("drop") && r.item().equals("cobblestone") && r.amount() == 5, "drop stone 5");
+        r = Requests.parse("дай мне хлеб", bag);
+        check(r != null && r.action().equals("give") && r.item().equals("bread"), "give bread");
+        check(Requests.parse("выкинь алмазы", bag) == null, "no such item");
+        r = Requests.parse("добудь железа 32", bag);
+        check(r != null && r.action().equals("mine") && r.item().equals("iron") && r.amount() == 32, "mine iron");
+        r = Requests.parse("защити меня", bag);
+        check(r != null && r.action().equals("guard"), "guard");
+        r = Requests.parse("иди сюда", bag);
+        check(r != null && r.action().equals("come"), "come");
+        check(Requests.parse("как дела", bag) == null, "chat is not a request");
+        check(Requests.matches("бревна", "birch_log"), "russian log");
+        check(Requests.matches("oak_log", "oak_log"), "english id");
+        check(!Requests.matches("алмаз", "oak_log"), "no false match");
+    }
+
     static void narration() {
         Brain br = brain(5);
         br.think(snap(100, A, 5));
@@ -312,6 +333,7 @@ public class BrainTest {
 
         items();
         narration();
+        requests();
         reactions();
         retaliation();
         growth();
