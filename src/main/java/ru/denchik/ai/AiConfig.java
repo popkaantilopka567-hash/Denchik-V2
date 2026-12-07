@@ -16,6 +16,7 @@ import ru.denchik.DenchikMod;
 public final class AiConfig {
     public final String provider;
     public final String apiKey;
+    public final String groqKey;
     public final String model;
     public final String baseUrl;
     public final double temperature;
@@ -48,6 +49,7 @@ public final class AiConfig {
     private AiConfig(Properties p) {
         provider = p.getProperty("provider", "openrouter").trim().toLowerCase();
         apiKey = p.getProperty("apiKey", "").trim();
+        groqKey = p.getProperty("groqKey", "").trim();
         model = p.getProperty("model", "openai/gpt-4o-mini").trim();
         baseUrl = p.getProperty("baseUrl", "").trim();
         temperature = number(p, "temperature", 0.8, 0, 2);
@@ -85,7 +87,7 @@ public final class AiConfig {
 
     /** Нейросеть включена, если указан ключ. */
     public boolean chatReady() {
-        return !apiKey.isEmpty() && !model.isEmpty();
+        return !chatKey().isEmpty() && !modelName().isEmpty();
     }
 
     /** Озвучка включена, если указан ключ Fish Audio. */
@@ -93,9 +95,22 @@ public final class AiConfig {
         return !fishKey.isEmpty();
     }
 
+    /** Ключ для запросов к нейросети: у Groq свой, остальные сервисы берут общий apiKey. */
+    public String chatKey() {
+        if (provider.equals("groq")) return groqKey.isEmpty() ? apiKey : groqKey;
+        return apiKey;
+    }
+
+    /** Модель; для Groq без своей модели (или с моделью по умолчанию от OpenRouter) берётся Llama 3.3 70B. */
+    public String modelName() {
+        if (provider.equals("groq") && (model.isEmpty() || model.contains("/"))) return "llama-3.3-70b-versatile";
+        return model;
+    }
+
     /** Ключ для распознавания речи: свой, а если пусто, то от выбранного сервиса. */
     public String sttApiKey() {
         if (!sttKey.isEmpty()) return sttKey;
+        if (sttProvider.equals("groq")) return groqKey.isEmpty() ? apiKey : groqKey;
         return sttProvider.equals("openai") ? apiKey : fishKey;
     }
 
@@ -105,12 +120,16 @@ public final class AiConfig {
 
     public String sttModelName() {
         if (!sttModel.isEmpty()) return sttModel;
+        if (sttProvider.equals("groq")) return "whisper-large-v3-turbo";
         return sttProvider.equals("openai") ? "whisper-1" : "transcribe-2-pro";
     }
 
     public String endpoint() {
         String base = baseUrl;
-        if (base.isEmpty()) base = provider.equals("openai") ? "https://api.openai.com/v1" : "https://openrouter.ai/api/v1";
+        if (base.isEmpty()) {
+            base = provider.equals("openai") ? "https://api.openai.com/v1"
+                    : provider.equals("groq") ? "https://api.groq.com/openai/v1" : "https://openrouter.ai/api/v1";
+        }
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
         return base + "/chat/completions";
     }
@@ -158,10 +177,12 @@ public final class AiConfig {
     static String render(Properties p) {
         return "# Настройки Дэнчика. Их можно менять в игре: Mod Menu -> Дэнчик -> настройки.\n"
                 + "# Нейросеть: без ключа Дэнчик говорит только готовыми репликами.\n"
-                + "# provider: openrouter или openai\n"
+                + "# provider: openrouter, openai или groq\n"
                 + "provider=" + value(p, "provider", "openrouter") + "\n"
                 + "# Ваш ключ (OpenRouter: sk-or-..., OpenAI: sk-...). Никому не показывайте этот файл.\n"
                 + "apiKey=" + value(p, "apiKey", "") + "\n"
+                + "# Ключ Groq (console.groq.com/keys) для provider=groq. Пусто: берётся apiKey. Модель по умолчанию llama-3.3-70b-versatile\n"
+                + "groqKey=" + value(p, "groqKey", "") + "\n"
                 + "# openrouter: например openai/gpt-4o-mini, openai: например gpt-4o-mini\n"
                 + "model=" + value(p, "model", "openai/gpt-4o-mini") + "\n"
                 + "# Адрес API, если нужен свой сервер. Обычно пусто.\n"
@@ -183,7 +204,7 @@ public final class AiConfig {
                 + "fishSpeed=" + value(p, "fishSpeed", "1.0") + "\n"
                 + "voiceVolume=" + value(p, "voiceVolume", "1.0") + "\n"
                 + "\n# Голосовой ввод (микрофон): команда /denchik слушай или кнопка в меню заданий\n"
-                + "# sttProvider: fish (ключ Fish Audio) или openai (Whisper)\n"
+                + "# sttProvider: fish (ключ Fish Audio), openai (Whisper) или groq (Whisper на Groq, быстро и с бесплатным лимитом)\n"
                 + "sttProvider=" + value(p, "sttProvider", "fish") + "\n"
                 + "# Ключ для распознавания. Пусто: берётся fishKey или apiKey (для openai)\n"
                 + "sttKey=" + value(p, "sttKey", "") + "\n"

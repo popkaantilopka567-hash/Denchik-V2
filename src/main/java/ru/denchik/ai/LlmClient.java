@@ -25,7 +25,7 @@ public final class LlmClient {
 
     public static CompletableFuture<String> chat(AiConfig config, List<Message> messages) {
         JsonObject body = new JsonObject();
-        body.addProperty("model", config.model);
+        body.addProperty("model", config.modelName());
         JsonArray array = new JsonArray();
         for (Message message : messages) {
             JsonObject item = new JsonObject();
@@ -46,7 +46,7 @@ public final class LlmClient {
         try {
             request = HttpRequest.newBuilder(URI.create(config.endpoint()))
                     .timeout(Duration.ofSeconds(25))
-                    .header("Authorization", "Bearer " + config.apiKey)
+                    .header("Authorization", "Bearer " + config.chatKey())
                     .header("Content-Type", "application/json")
                     .header("X-Title", "Denchik")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))

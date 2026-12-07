@@ -1977,8 +1977,14 @@ public final class Companion {
             boolean wants = !parsed.action().equals("none");
             boolean done = wants && execute(listener, parsed);
             if (wants && !done) {
-                // Не вышло: его собственная реплика об отказе уже в очереди, иначе короткий отказ.
-                if (!brain.hasSpeech()) brain.refuse(name(listener));
+                // Не вышло: честно говорит почему («нет такого предмета», «рядом нет сундука»), а не просто «неа».
+                String why = reasonFor(parsed, listener);
+                if (why != null) {
+                    brain.clearSpeech();
+                    deliver(why, listener);
+                } else if (!brain.hasSpeech()) {
+                    brain.refuse(name(listener));
+                }
                 return;
             }
             if (done) brain.clearSpeech(); // о действии рассказывает нейросеть, готовая фраза не нужна
@@ -1987,7 +1993,7 @@ public final class Companion {
             java.util.ArrayDeque<LlmClient.Message> history = chats.computeIfAbsent(id, k -> new java.util.ArrayDeque<>());
             history.add(new LlmClient.Message("user", said));
             history.add(new LlmClient.Message("assistant", answer));
-            while (history.size() > 12) history.poll();
+            while (history.size() > 20) history.poll();
             lastReply.put(id, ticks);
             deliver(answer, listener);
         }
@@ -1999,6 +2005,52 @@ public final class Companion {
         brain.reconcile(player.getUUID(), name(player));
         save();
         return net.minecraft.network.chat.Component.literal("Дэнчик остыл и больше на вас не злится.");
+    }
+
+    /** Почему просьбу нельзя выполнить, одной фразой; null, если причина неясна. */
+    private String reasonFor(Persona.Reply reply, ServerPlayer player) {
+        if (body == null) return null;
+        if (!near(player, 40) && !reply.action().equals("come")) return "Ты слишком далеко, я тебя еле слышу.";
+        String key = reply.resource() == null ? "" : reply.resource().trim();
+        switch (reply.action()) {
+            case "drop", "give" -> {
+                if (key.isEmpty()) return "Что именно? Назови предмет.";
+                boolean has = false;
+                for (ItemStack stack : backpack) has |= Requests.matches(key, path(stack));
+                if (!has) return "У меня нет такого: «" + key.replace('_', ' ') + "».";
+                if (reply.action().equals("give") && body.distanceTo(player) > 8) return "Подойди ближе, ты далеко.";
+            }
+            case "guard" -> {
+                if (!hasWeaponOrArmor()) return "Без оружия и брони я тебя не прикрою. Дай мне хоть что-нибудь.";
+            }
+            case "sweep" -> {
+                return backpack.size() >= BACKPACK_SIZE ? "Рюкзак забит, мне некуда класть." : "Вокруг ничего не лежит.";
+            }
+            case "put", "take" -> {
+                if (nearbyChest() == null) return "Рядом нет сундука или бочки.";
+                if (reply.action().equals("take") && key.isEmpty()) return "Назови, что достать.";
+                return reply.action().equals("take") ? "В сундуке такого нет." : "Нечего класть или некуда: сундук забит.";
+            }
+            case "eat" -> {
+                if (foodIndex() < 0) return "У меня нет еды.";
+            }
+            case "equip" -> {
+                return "Мне нечего надеть и взять в руку.";
+            }
+            case "torch" -> {
+                return torchIndex() < 0 ? "У меня нет факелов." : "Тут факел не поставить.";
+            }
+            case "sit" -> {
+                if (brain.threat().level() != ThreatDetector.Level.CALM) return "Сейчас не до сидения, вокруг опасно.";
+            }
+            case "mine" -> {
+                if (normalizeResource(key) == null) return "Не понял, что именно добывать. Могу: " + resourceList() + ".";
+                if (brain.job() != null) return "Я уже занят заданием. Скажи отмена, если надо другое.";
+            }
+            default -> {
+            }
+        }
+        return null;
     }
 
     private void endCommands() {
@@ -2623,6 +2675,8 @@ public final class Companion {
             b.append("- Что происходило недавно (старое сверху):\n");
             for (String happened : recent) b.append("  * ").append(happened).append("\n");
         }
+        b.append("- Твои инструменты: ").append(brain.toolTier() >= 2 ? "каменные" : brain.toolTier() == 1 ? "деревянные" : "нет")
+                .append("\n");
         List<String> past = brain.memories(8, 20 * 150);
         if (!past.isEmpty()) {
             b.append("- Долгая память (что ты помнишь из прошлого):\n");

@@ -111,6 +111,10 @@ public final class Brain {
     private Job job;
     private UUID builder;
     private int toolTier;
+
+    public int toolTier() {
+        return toolTier;
+    }
     private UUID recallPlayer;
     private long recallUntil;
     private long nextSelfJob = 20 * 90;

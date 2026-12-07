@@ -66,7 +66,8 @@ final class Stt {
     }
 
     static CompletableFuture<String> transcribe(AiConfig config, byte[] wav) {
-        boolean openai = config.sttProvider.equals("openai");
+        boolean groq = config.sttProvider.equals("groq");
+        boolean openai = config.sttProvider.equals("openai") || groq;
         String boundary = "denchik" + UUID.randomUUID().toString().replace("-", "");
         byte[] body;
         HttpRequest.Builder request;
@@ -74,7 +75,8 @@ final class Stt {
             if (openai) {
                 body = multipart(boundary, new String[][] {{"model", config.sttModelName()},
                         {"language", config.sttLanguage}, {"response_format", "json"}}, "file", wav);
-                request = HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/audio/transcriptions"));
+                request = HttpRequest.newBuilder(URI.create(groq ? "https://api.groq.com/openai/v1/audio/transcriptions"
+                        : "https://api.openai.com/v1/audio/transcriptions"));
             } else {
                 body = multipart(boundary, new String[][] {{"language", config.sttLanguage},
                         {"ignore_timestamps", "true"}}, "audio", wav);

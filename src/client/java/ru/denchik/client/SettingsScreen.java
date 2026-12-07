@@ -23,6 +23,7 @@ final class SettingsScreen {
         Properties values = new Properties();
         values.setProperty("provider", now.provider);
         values.setProperty("apiKey", now.apiKey);
+        values.setProperty("groqKey", now.groqKey);
         values.setProperty("model", now.model);
         values.setProperty("baseUrl", now.baseUrl);
         values.setProperty("temperature", String.valueOf(now.temperature));
@@ -55,7 +56,7 @@ final class SettingsScreen {
         ConfigEntryBuilder entries = builder.entryBuilder();
 
         ConfigCategory chat = builder.getOrCreateCategory(text("Нейросеть"));
-        chat.addEntry(entries.startSelector(text("Сервис"), new String[] {"openrouter", "openai"}, now.provider)
+        chat.addEntry(entries.startSelector(text("Сервис"), new String[] {"openrouter", "openai", "groq"}, now.provider)
                 .setDefaultValue("openrouter")
                 .setSaveConsumer(value -> values.setProperty("provider", value))
                 .build());
@@ -64,9 +65,14 @@ final class SettingsScreen {
                 .setTooltip(text("Ключ OpenRouter или OpenAI. Без ключа Дэнчик говорит только готовыми репликами."))
                 .setSaveConsumer(value -> values.setProperty("apiKey", value.trim()))
                 .build());
+        chat.addEntry(entries.startStrField(text("Ключ Groq"), now.groqKey)
+                .setDefaultValue("")
+                .setTooltip(text("Ключ с console.groq.com/keys, работает при сервисе groq. Пусто: берётся общий ключ API."))
+                .setSaveConsumer(value -> values.setProperty("groqKey", value.trim()))
+                .build());
         chat.addEntry(entries.startStrField(text("Модель"), now.model)
                 .setDefaultValue("openai/gpt-4o-mini")
-                .setTooltip(text("OpenRouter: openai/gpt-4o-mini. OpenAI: gpt-4o-mini."))
+                .setTooltip(text("OpenRouter: openai/gpt-4o-mini. OpenAI: gpt-4o-mini. Groq: llama-3.3-70b-versatile (если оставить openai/…, подставится она)."))
                 .setSaveConsumer(value -> values.setProperty("model", value.trim()))
                 .build());
         chat.addEntry(entries.startStrField(text("Свой адрес API"), now.baseUrl)
@@ -119,9 +125,9 @@ final class SettingsScreen {
                 .build());
 
         ConfigCategory mic = builder.getOrCreateCategory(text("Голосовой ввод"));
-        mic.addEntry(entries.startSelector(text("Распознавание речи"), new String[] {"fish", "openai"}, now.sttProvider)
+        mic.addEntry(entries.startSelector(text("Распознавание речи"), new String[] {"fish", "openai", "groq"}, now.sttProvider)
                 .setDefaultValue("fish")
-                .setTooltip(text("fish: ключ Fish Audio. openai: Whisper, нужен ключ OpenAI."))
+                .setTooltip(text("fish: ключ Fish Audio. openai: Whisper, ключ OpenAI. groq: Whisper на Groq, ключ Groq."))
                 .setSaveConsumer(value -> values.setProperty("sttProvider", value))
                 .build());
         mic.addEntry(entries.startStrField(text("Свой ключ распознавания"), now.sttKey)
